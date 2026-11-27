@@ -73,8 +73,9 @@ enum UIText {
     // ContentView / post-login screens
     /// Heading of the cardholder Home tab (plain text since PR #67, no navigation bar).
     static let cardholderHome = "My Kilala ID"
-    /// Since PR #58 the business Home tab has no navigation bar; this heading is only on it.
-    static let businessHome = "NET SALES COLLECTED"
+    /// The business Home tab has no navigation bar (PR #58); this section heading is only on
+    /// it. (PR #71 renamed the old marker, "NET SALES COLLECTED".)
+    static let businessHome = "Recent Activity"
     /// The floating button on every business tab; it opens the scanner full screen.
     static let scanQR = "Scan QR"
     static let closeScanner = "Close"
@@ -137,9 +138,12 @@ enum UIText {
     static let continueToVerification = "Continue to Verification"
     static let invalidEmailError = "Please enter a valid email address."
 
-    // QRScannerView and ScanResultSheet
-    static let qrDebugInput = "Paste QR token (e.g. KILALA-QR-...)"
-    static let verify = "Verify"
+    // QRScannerView and ScanResultSheet. Since PR #71 QR codes are typed in the scanner's
+    // Manual QR Input sheet (it replaced the Simulator Debug Input field).
+    static let manualInputButton = "Manual QR Input"
+    static let manualInputTitle = "Manual QR Input"
+    static let qrDebugInput = "KILALA-QR-..."
+    static let verifyCode = "Verify Code"
     static let verificationResult = "Verification Result"
     static let verified = "VERIFIED"
     static let invalid = "INVALID / REVOKED"
@@ -151,12 +155,17 @@ enum UIText {
     static let noMatchingCardholder = "No Matching Cardholder Record"
     static let revokedReason = "Card status is REVOKED"
     static let expiredReason = "Privilege card has expired"
+    /// What the MCO4 plan expects for an inactive accreditation (BUS-08). Since PR #71 the
+    /// scanner shows "Verification failed: …" with a generic error instead (finding F-21).
     static let accreditationError = "Unable to verify QR code. Check your connection or business accreditation."
+    static let verificationFailedPrefix = "Verification failed:"
     static let discountSection = "Apply 20% Statutory Discount"
     static let billAmountField = "Total Bill Amount"
     static let recordTransaction = "Record Transaction"
     static let dismissInvalid = "Dismiss & Scan Again"
     static let transactionRecorded = "Transaction Recorded"
+    /// The Transaction Recorded alert's button (was "OK" before PR #71).
+    static let recordNext = "Record Next"
 
     /// The cardholder Home tab masks the name until the QR code is shown (PR #59): every
     /// word keeps its first letter and the rest becomes "*" (a "." stays), so
@@ -287,7 +296,7 @@ extension XCTestCase {
         for _ in 0..<3 {
             dismissSavePasswordPromptIfShown(app, timeout: 1)
             // The full-screen scanner covers the business tabs.
-            if app.navigationBars[UIText.scanQR].exists { closeScanner(app) }
+            if app.buttons[UIText.manualInputButton].exists { closeScanner(app) }
             let navLogout = app.buttons[UIText.logout]
             if navLogout.waitForExistence(timeout: 2) {
                 navLogout.tap()
@@ -429,29 +438,39 @@ extension XCTestCase {
 
     // MARK: Merchant scanner
 
-    /// Enters a QR token in the scanner's Simulator Debug Input and taps Verify. The
-    /// simulator has no camera; this input runs the same verification as a camera scan.
+    /// Types a QR token in the scanner's Manual QR Input sheet (PR #71) and sends it. The
+    /// simulator has no camera; manual input runs the same verification as a camera scan.
+    /// The token is sent with the keyboard's Go key, which the sheet handles like its
+    /// Verify Code button (the open keyboard can cover the button).
     @MainActor
     func verifyQR(_ app: XCUIApplication, token: String, file: StaticString = #filePath, line: UInt = #line) {
-        let input = app.textFields[UIText.qrDebugInput]
-        XCTAssertTrue(input.waitForExistence(timeout: 10), "Simulator Debug Input missing", file: file, line: line)
-        // iOS's "Save Password?" prompt can appear a few seconds after login and cover the input.
-        dismissSavePasswordPromptIfShown(app, timeout: 1)
-        // Keystrokes are occasionally lost (BUS-05 once tapped Verify with an empty field,
-        // which does nothing), so check the field holds the token and retype it if not.
+        let manualButton = app.buttons[UIText.manualInputButton]
+        XCTAssertTrue(manualButton.waitForExistence(timeout: 10), "Manual QR Input button missing", file: file, line: line)
+        // iOS's "Save Password?" prompt can appear a few seconds after login and swallow the tap.
         for _ in 0..<3 {
-            dismissKeyboard(app)
-            replaceText(in: input, with: token, app: app)
-            dismissKeyboard(app)
-            if input.value as? String == token { break }
             dismissSavePasswordPromptIfShown(app, timeout: 1)
+            manualButton.tap()
+            if app.navigationBars[UIText.manualInputTitle].waitForExistence(timeout: 3) { break }
+        }
+        XCTAssertTrue(app.navigationBars[UIText.manualInputTitle].exists, "Manual QR Input did not open",
+                      file: file, line: line)
+        let input = app.textFields[UIText.qrDebugInput]
+        XCTAssertTrue(input.waitForExistence(timeout: 5), "QR token field missing", file: file, line: line)
+        // Keystrokes are occasionally lost (BUS-05 once sent an empty field), so check the
+        // field holds the token and retype it if not.
+        for _ in 0..<3 {
+            replaceText(in: input, with: token, app: app)
+            if input.value as? String == token { break }
         }
         XCTAssertEqual(input.value as? String, token, "The QR token was not entered", file: file, line: line)
-        app.buttons[UIText.verify].tap()
+        XCTAssertTrue(app.buttons[UIText.verifyCode].isEnabled, "Verify Code should be enabled", file: file, line: line)
+        app.typeText("\n")
+        XCTAssertTrue(app.navigationBars[UIText.manualInputTitle].waitForNonExistence(timeout: 5),
+                      "The Manual QR Input sheet should close", file: file, line: line)
     }
 
     /// Logs in as the seeded business, waits for the business Home tab and opens the
-    /// scanner, so the Simulator Debug Input is on screen.
+    /// scanner.
     @MainActor
     @discardableResult
     func openMerchantScanner(file: StaticString = #filePath, line: UInt = #line) -> XCUIApplication {
@@ -465,28 +484,28 @@ extension XCTestCase {
     }
 
     /// Opens the scanner with the floating Scan QR button (since PR #58 it opens full
-    /// screen). A tap lost to the late "Save Password?" prompt is retried.
+    /// screen). Since PR #71 the scanner has no navigation bar, so it counts as open once its
+    /// Manual QR Input button shows. A tap lost to the late "Save Password?" prompt is retried.
     @MainActor
     func openScanner(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let scanButton = app.buttons[UIText.scanQR]
+        let manualButton = app.buttons[UIText.manualInputButton]
         XCTAssertTrue(scanButton.waitForExistence(timeout: 10), "Scan QR button missing", file: file, line: line)
         for _ in 0..<3 {
             dismissSavePasswordPromptIfShown(app, timeout: 1)
             scanButton.tap()
-            if app.navigationBars[UIText.scanQR].waitForExistence(timeout: 3) { break }
+            if manualButton.waitForExistence(timeout: 3) { break }
         }
-        XCTAssertTrue(app.navigationBars[UIText.scanQR].exists, "Scanner did not open", file: file, line: line)
-        XCTAssertTrue(app.textFields[UIText.qrDebugInput].waitForExistence(timeout: 5),
-                      "Simulator Debug Input missing", file: file, line: line)
+        XCTAssertTrue(manualButton.exists, "Scanner did not open", file: file, line: line)
     }
 
     /// Closes the full-screen scanner, back to the business tab it was opened from.
     @MainActor
     func closeScanner(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let scanner = app.navigationBars[UIText.scanQR]
-        XCTAssertTrue(scanner.waitForExistence(timeout: 5), "The scanner is not open", file: file, line: line)
-        scanner.buttons[UIText.closeScanner].tap()
-        XCTAssertTrue(scanner.waitForNonExistence(timeout: 5), "Scanner did not close", file: file, line: line)
+        let manualButton = app.buttons[UIText.manualInputButton]
+        XCTAssertTrue(manualButton.waitForExistence(timeout: 5), "The scanner is not open", file: file, line: line)
+        app.buttons[UIText.closeScanner].tap()
+        XCTAssertTrue(manualButton.waitForNonExistence(timeout: 5), "Scanner did not close", file: file, line: line)
     }
 
     // MARK: Business sign-up
