@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NODE_VERSION: '20'
+  NODE_VERSION: '22'
   PORT: '5001'
   API_BASE_URL: 'http://localhost:5001'
 
@@ -258,6 +258,7 @@ jobs:
           echo "Building React / Tailwind CSS Web Application..."
           if [ -d "kilala-web" ] && [ -f "kilala-web/package.json" ]; then
             cd kilala-web
+            npm run cf-typegen --if-present
             npm run build --if-present
           elif [ -f "kilala-web/app/components/public/package.json" ]; then
             cd kilala-web/app/components/public
