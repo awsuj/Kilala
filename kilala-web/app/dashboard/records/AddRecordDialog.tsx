@@ -34,6 +34,7 @@ import {
   cleanCardNumber,
   normalizeCardNumber,
   squashId,
+  toTitleCase,
 } from "./rules";
 
 type FormState = {
@@ -202,9 +203,9 @@ export default function AddRecordDialog({
     }
 
     const base: NewRecordInput = {
-      firstName: form.firstName.trim(),
-      middleName: form.middleName.trim(),
-      lastName: form.lastName.trim(),
+      firstName: toTitleCase(form.firstName.trim()),
+      middleName: toTitleCase(form.middleName.trim()),
+      lastName: toTitleCase(form.lastName.trim()),
       birthdate: form.birthday,
       sex: form.sex,
       address: form.address.trim(),
@@ -271,7 +272,9 @@ export default function AddRecordDialog({
                   id="firstName"
                   placeholder="Juan"
                   value={form.firstName}
-                  onChange={(e) => setField("firstName", e.target.value)}
+                  onChange={(e) =>
+                    setField("firstName", toTitleCase(e.target.value))
+                  }
                   aria-invalid={!!errors.firstName}
                 />
               </Field>
@@ -280,7 +283,9 @@ export default function AddRecordDialog({
                   id="middleName"
                   placeholder="Optional"
                   value={form.middleName}
-                  onChange={(e) => setField("middleName", e.target.value)}
+                  onChange={(e) =>
+                    setField("middleName", toTitleCase(e.target.value))
+                  }
                 />
               </Field>
               <Field id="lastName" label="Last name*" error={errors.lastName}>
@@ -288,7 +293,9 @@ export default function AddRecordDialog({
                   id="lastName"
                   placeholder="Dela Cruz"
                   value={form.lastName}
-                  onChange={(e) => setField("lastName", e.target.value)}
+                  onChange={(e) =>
+                    setField("lastName", toTitleCase(e.target.value))
+                  }
                   aria-invalid={!!errors.lastName}
                 />
               </Field>

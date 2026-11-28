@@ -73,6 +73,13 @@ export function computeStatus(
   return "Active";
 }
 
+/** "juan  dela cruz" -> "Juan Dela Cruz". Also handles hyphens and apostrophes. */
+export function toTitleCase(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/(^|[\s\-'])(\p{L})/gu, (_, sep, ch) => sep + ch.toUpperCase());
+}
+
 // Format: Last, First M.
 export function formatName(
   r: Pick<CardRecord, "firstName" | "middleName" | "lastName">,
