@@ -21,22 +21,19 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import type {
-  CardSystemType,
-  DisabilityNature,
-  NewRecordInput,
-  PrivilegeType,
-} from "./types";
+import type { DisabilityNature, NewRecordInput, PrivilegeType } from "./types";
 import type { Lgu } from "@/lib/lgus";
 import PhotoField from "./PhotoField";
 import {
-  CARD_SYSTEM_LABELS,
   DISABILITY_TYPES,
   MIN_SENIOR_AGE,
   NATURE_LABELS,
   ageOn,
   computeExpiry,
   todayLocal,
+  cleanCardNumber,
+  normalizeCardNumber,
+  squashId,
 } from "./rules";
 
 type FormState = {
@@ -53,7 +50,6 @@ type FormState = {
   // PWD only
   disabilityType: string;
   disabilityNature: DisabilityNature | "";
-  cardSystemType: CardSystemType | "";
   photoUrl: string;
 };
 type Errors = Partial<Record<keyof FormState, string>>;
@@ -71,7 +67,6 @@ const emptyForm: FormState = {
   privilegeType: "",
   disabilityType: "",
   disabilityNature: "",
-  cardSystemType: "",
   photoUrl: "",
 };
 
@@ -141,11 +136,6 @@ export default function AddRecordDialog({
     lgus.map((lgu) => [lgu.id, lgu.municipality_name]),
   );
 
-  // Card system only matters for non-permanent PWD cards (it decides the expiry)
-  const needsCardSystem =
-    form.privilegeType === "PWD" &&
-    form.disabilityNature === "TEMPORARY_OR_PROGRESSIVE";
-
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     if (!next) {
@@ -168,7 +158,7 @@ export default function AddRecordDialog({
 
     const card = form.cardNumber.trim().toLowerCase();
     if (!card) e.cardNumber = "Card number is required.";
-    else if (existingIds.some((id) => id.toLowerCase() === card))
+    else if (existingIds.some((id) => squashId(id) === card))
       e.cardNumber = "This card number already exists.";
 
     // LGU admins file under their own city implicitly — only super admins pick.
@@ -197,8 +187,6 @@ export default function AddRecordDialog({
       if (!form.disabilityType) e.disabilityType = "Select a disability type.";
       if (!form.disabilityNature)
         e.disabilityNature = "Select the nature of the disability.";
-      if (needsCardSystem && !form.cardSystemType)
-        e.cardSystemType = "Select the card system shown on the card.";
     }
     return e;
   };
@@ -207,7 +195,7 @@ export default function AddRecordDialog({
     e.preventDefault();
     if (photoUploading) return; // don't save before the photo finishes uploading
     const found = validate();
-    const { privilegeType, disabilityNature, cardSystemType } = form;
+    const { privilegeType, disabilityNature } = form;
     if (Object.keys(found).length > 0 || privilegeType === "") {
       setErrors(found);
       return;
@@ -220,7 +208,7 @@ export default function AddRecordDialog({
       birthdate: form.birthday,
       sex: form.sex,
       address: form.address.trim(),
-      cardNumber: form.cardNumber.trim(),
+      cardNumber: cleanCardNumber(form.cardNumber),
       issuingLgu: form.issuingLgu.trim(),
       // SUPERADMIN only — the picked LGU id drives which city the record is
       // filed under (see createCardholder). Omitted for LGU admins.
@@ -238,7 +226,6 @@ export default function AddRecordDialog({
           disabilityType: form.disabilityType,
           disabilityNature,
           // Permanent cards are lifetime, so no card system is needed
-          cardSystemType: cardSystemType === "" ? undefined : cardSystemType,
         },
       });
     } else {
@@ -251,13 +238,8 @@ export default function AddRecordDialog({
   const expiryPreview = (() => {
     if (!form.issuingDate || !form.privilegeType) return null;
     if (form.privilegeType === "Senior") return "Card does not expire.";
-    if (form.disabilityNature === "PERMANENT") return "Card does not expire.";
-    if (!form.disabilityNature || !form.cardSystemType) return null;
-    const exp = computeExpiry(
-      form.issuingDate,
-      form.disabilityNature,
-      form.cardSystemType,
-    );
+    if (!form.disabilityNature) return null;
+    const exp = computeExpiry(form.issuingDate, form.disabilityNature);
     return exp ? `Card valid until ${exp}.` : "Card does not expire.";
   })();
 
@@ -368,12 +350,17 @@ export default function AddRecordDialog({
               id="cardNumber"
               label="Card number*"
               error={errors.cardNumber}
+              hint="Spaces are turned into dashes."
             >
               <Input
                 id="cardNumber"
+                autoComplete="off"
+                spellCheck={false}
                 placeholder="Card number as printed on the card"
                 value={form.cardNumber}
-                onChange={(e) => setField("cardNumber", e.target.value)}
+                onChange={(e) =>
+                  setField("cardNumber", normalizeCardNumber(e.target.value))
+                }
                 aria-invalid={!!errors.cardNumber}
               />
             </Field>
@@ -504,8 +491,6 @@ export default function AddRecordDialog({
                         ...f,
                         disabilityNature: (v ?? "") as DisabilityNature | "",
                         // permanent cards don't use a card system, so clear any old pick
-                        cardSystemType:
-                          v === "PERMANENT" ? "" : f.cardSystemType,
                       }))
                     }
                   >
@@ -527,40 +512,6 @@ export default function AddRecordDialog({
                     </SelectContent>
                   </Select>
                 </Field>
-
-                {needsCardSystem && (
-                  <Field
-                    id="cardSystemType"
-                    label="Card system*"
-                    error={errors.cardSystemType}
-                    hint="Check the version of the card being encoded."
-                  >
-                    <Select
-                      items={CARD_SYSTEM_LABELS}
-                      value={form.cardSystemType}
-                      onValueChange={(v: string | null) =>
-                        setField("cardSystemType", v ?? "")
-                      }
-                    >
-                      <SelectTrigger
-                        id="cardSystemType"
-                        className="w-full"
-                        aria-invalid={!!errors.cardSystemType}
-                      >
-                        <SelectValue placeholder="Select the card system" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {(
-                          Object.keys(CARD_SYSTEM_LABELS) as CardSystemType[]
-                        ).map((k) => (
-                          <SelectItem key={k} value={k}>
-                            {CARD_SYSTEM_LABELS[k]}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                )}
               </>
             )}
 

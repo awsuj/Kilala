@@ -13,7 +13,6 @@ import {
 } from "@/components/ui/sheet";
 import type { CardRecord, Status } from "./types";
 import {
-  CARD_SYSTEM_LABELS,
   NATURE_LABELS,
   ageOn,
   daysUntil,
@@ -296,17 +295,12 @@ function DetailsBody({
             {formatDate(record.birthdate)} ({ageOn(record.birthdate, today)}{" "}
             yrs)
           </Row>
+          <Row label="Sex">{record.sex}</Row>
+          <Row label="Address">{record.address}</Row>
         </Rows>
 
         <Rows title="Card">
           <Row label="Issued on">{formatDate(record.issuingDate)}</Row>
-          {record.type === "PWD" && (
-            <Row label="Card system">
-              {record.pwd?.cardSystemType
-                ? CARD_SYSTEM_LABELS[record.pwd.cardSystemType]
-                : "Not recorded"}
-            </Row>
-          )}
         </Rows>
 
         {record.type === "PWD" && record.pwd && (
