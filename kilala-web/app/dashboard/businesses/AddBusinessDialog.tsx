@@ -21,6 +21,7 @@ import {
 import type { Lgu } from "@/lib/lgus";
 import { Field } from "../records/AddRecordDialog";
 import type { NewBusinessInput } from "./actions";
+import { formatTin, isValidTin } from "@/lib/tin";
 
 type FormState = {
   businessName: string;
@@ -69,7 +70,8 @@ export default function AddBusinessDialog({
 
   const validate = (): Errors => {
     const e: Errors = {};
-    if (!form.businessName.trim()) e.businessName = "Business name is required.";
+    if (!form.businessName.trim())
+      e.businessName = "Business name is required.";
     if (!form.issuingLgu.trim()) e.issuingLgu = "Issuing LGU is required.";
 
     const permit = form.permitNo.trim().toLowerCase();
@@ -78,6 +80,9 @@ export default function AddBusinessDialog({
       e.permitNo = "This business permit already exists.";
 
     if (!form.tin.trim()) e.tin = "TIN number is required.";
+    else if (!isValidTin(form.tin))
+      e.tin = "Enter 9 digits plus the branch code, e.g. 000-123-456-000";
+
     return e;
   };
 
@@ -94,7 +99,7 @@ export default function AddBusinessDialog({
       businessName: form.businessName.trim(),
       issuingLgu: form.issuingLgu.trim(),
       permitNo: form.permitNo.trim(),
-      tin: form.tin.trim(),
+      tin: formatTin(form.tin),
     });
     setSubmitting(false);
     // Keep the dialog open on a server error so the admin doesn't lose input.
@@ -183,9 +188,12 @@ export default function AddBusinessDialog({
             <Field id="tin" label="TIN number*" error={errors.tin}>
               <Input
                 id="tin"
+                inputMode="numeric"
+                autoComplete="off"
+                spellCheck={false}
                 placeholder="000-123-456-000"
                 value={form.tin}
-                onChange={(e) => setField("tin", e.target.value)}
+                onChange={(e) => setField("tin", formatTin(e.target.value))}
                 aria-invalid={!!errors.tin}
               />
             </Field>
