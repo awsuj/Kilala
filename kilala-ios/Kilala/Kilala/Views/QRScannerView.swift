@@ -17,19 +17,26 @@ struct QRScannerView: View {
     var onClose: (() -> Void)? = nil
     var onTransactionRecorded: (() -> Void)? = nil
 
+    @Environment(\.scenePhase) private var scenePhase
+
     @State private var scanResult: VerificationResponse? = nil
     @State private var isVerifying = false
     @State private var errorMessage: String? = nil
     @State private var rawDetectionStatus: String? = nil
     @State private var manualQRToken: String = ""
     @State private var isShowingManualInput: Bool = false
+    @State private var verifyTask: Task<Void, Never>? = nil
 
     // Shared exact viewfinder geometry for both cutout mask and corner brackets
     private static let scanBoxSize: CGFloat = 260
     private static let scanBoxCornerRadius: CGFloat = 24
 
+    private var isCameraSessionActive: Bool {
+        isScannerVisible && scenePhase == .active
+    }
+
     private var isScannerActive: Bool {
-        isScannerVisible && !isVerifying && scanResult == nil && !isShowingManualInput
+        isCameraSessionActive && !isVerifying && scanResult == nil && !isShowingManualInput
     }
 
     private var statusBannerText: String {
@@ -51,6 +58,10 @@ struct QRScannerView: View {
             if !token.isEmpty {
                 APIService.shared.authToken = token
             }
+        }
+        .onDisappear {
+            verifyTask?.cancel()
+            verifyTask = nil
         }
         .sheet(isPresented: $isShowingManualInput) {
             ManualQRInputSheet(
@@ -168,6 +179,7 @@ struct QRScannerView: View {
         ZStack {
             // Layer 1: Live Full-Bleed Camera Feed
             QRCameraScannerRepresentable(
+                isSessionActive: isCameraSessionActive,
                 isScanning: isScannerActive,
                 onRawCodeDetected: {
                     errorMessage = nil
@@ -317,15 +329,22 @@ struct QRScannerView: View {
         rawDetectionStatus = "QR Detected — Verifying..."
         errorMessage = nil
 
-        Task {
+        verifyTask?.cancel()
+        verifyTask = Task {
             do {
                 let response = try await APIService.shared.verifyScan(qrToken: trimmedToken, token: token)
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     let feedback = UINotificationFeedbackGenerator()
                     feedback.notificationOccurred(response.isValid ? .success : .error)
                     isVerifying = false
                     rawDetectionStatus = nil
                     scanResult = response
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    isVerifying = false
+                    rawDetectionStatus = nil
                 }
             } catch {
                 await MainActor.run {
@@ -495,6 +514,11 @@ private struct ManualQRInputSheet: View {
                                 .autocorrectionDisabled()
                                 .submitLabel(.go)
                                 .focused($isFieldFocused)
+                                .onChange(of: manualQRToken) { _, newValue in
+                                    if newValue.count > 128 {
+                                        manualQRToken = String(newValue.prefix(128))
+                                    }
+                                }
                                 .onSubmit {
                                     if canVerify {
                                         onVerify(trimmedToken)
@@ -587,6 +611,7 @@ private struct ManualQRInputSheet: View {
 // MARK: - AVFoundation Camera Preview
 
 struct QRCameraScannerRepresentable: UIViewRepresentable {
+    let isSessionActive: Bool
     let isScanning: Bool
     let onRawCodeDetected: () -> Void
     let onCodeScanned: (String) -> Void
@@ -604,19 +629,23 @@ struct QRCameraScannerRepresentable: UIViewRepresentable {
         previewView.backgroundColor = .black
         previewView.previewLayer.session = context.coordinator.captureSession
         previewView.previewLayer.videoGravity = .resizeAspectFill
-        context.coordinator.requestAuthorizationAndStart()
+        if isSessionActive {
+            context.coordinator.requestAuthorizationAndStart()
+        }
         return previewView
     }
 
     func updateUIView(_ uiView: CameraPreviewView, context: Context) {
-        // Only update scan gating and callbacks — never recreate or restart AVCaptureSession.
+        // Update scan gating, callbacks, and camera session lifecycle based on visibility/scenePhase.
         context.coordinator.onRawCodeDetected = onRawCodeDetected
         context.coordinator.onCodeScanned = onCodeScanned
         context.coordinator.isScanningEnabled = isScanning
+        context.coordinator.setSessionActive(isSessionActive)
     }
 
     static func dismantleUIView(_ uiView: CameraPreviewView, coordinator: Coordinator) {
-        coordinator.stopSession()
+        uiView.previewLayer.session = nil
+        coordinator.teardownSession()
     }
 
     final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate {
@@ -760,6 +789,18 @@ struct QRCameraScannerRepresentable: UIViewRepresentable {
             }
         }
 
+        func setSessionActive(_ active: Bool) {
+            if active {
+                if isSessionConfigured {
+                    startRunningIfNeeded()
+                } else {
+                    requestAuthorizationAndStart()
+                }
+            } else {
+                stopSession()
+            }
+        }
+
         func stopSession() {
             let session = captureSession
             sessionQueue.async {
@@ -767,6 +808,25 @@ struct QRCameraScannerRepresentable: UIViewRepresentable {
                     session.stopRunning()
                 }
             }
+        }
+
+        func teardownSession() {
+            let session = captureSession
+            sessionQueue.async {
+                if session.isRunning {
+                    session.stopRunning()
+                }
+                session.beginConfiguration()
+                for input in session.inputs {
+                    session.removeInput(input)
+                }
+                for output in session.outputs {
+                    session.removeOutput(output)
+                }
+                session.commitConfiguration()
+            }
+            isSessionConfigured = false
+            configuredDevice = nil
         }
 
         nonisolated func metadataOutput(
