@@ -155,7 +155,7 @@ struct BusinessProfileView: View {
             .scrollDismissesKeyboard(.interactively)
             .refreshable {
                 if !isEditing {
-                    await loadCurrentProfile()
+                    await loadCurrentProfile(forceRefresh: true)
                 }
             }
         }
@@ -163,7 +163,7 @@ struct BusinessProfileView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .navigationBar)
         .task {
-            await loadCurrentProfile()
+            await loadCurrentProfile(forceRefresh: false)
         }
         .alert("Profile Updated", isPresented: $showSuccessAlert) {
             Button("OK", role: .cancel) {}
@@ -639,12 +639,12 @@ struct BusinessProfileView: View {
         address = profile.address
     }
 
-    private func loadCurrentProfile() async {
+    private func loadCurrentProfile(forceRefresh: Bool = false) async {
         isLoadingProfile = true
         defer { isLoadingProfile = false }
 
         do {
-            let fetched = try await APIService.shared.fetchBusinessProfile()
+            let fetched = try await APIService.shared.fetchBusinessProfile(forceRefresh: forceRefresh)
             applyProfile(fetched)
             onProfileUpdated?(fetched)
         } catch is CancellationError {

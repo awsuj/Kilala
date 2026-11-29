@@ -22,6 +22,7 @@ struct ScanResultSheet: View {
     @State private var showConfirmationAlert: Bool = false
     @State private var showErrorAlert: Bool = false
     @State private var errorMessage: String = ""
+    @State private var recordTask: Task<Void, Never>? = nil
     
     private enum VerificationState {
         case valid
@@ -357,6 +358,10 @@ struct ScanResultSheet: View {
             } message: {
                 Text(errorMessage)
             }
+            .onDisappear {
+                recordTask?.cancel()
+                recordTask = nil
+            }
         }
     }
     
@@ -365,15 +370,19 @@ struct ScanResultSheet: View {
         
         isRecordingTransaction = true
         
-        Task {
+        recordTask?.cancel()
+        recordTask = Task {
             do {
                 _ = try await APIService.shared.recordTransaction(
                     cardholderId: cardholderId,
                     originalAmount: originalAmount,
                     discountedAmount: discountedAmount
                 )
+                guard !Task.isCancelled else { return }
                 isRecordingTransaction = false
                 showConfirmationAlert = true
+            } catch is CancellationError {
+                isRecordingTransaction = false
             } catch {
                 isRecordingTransaction = false
                 errorMessage = error.localizedDescription
