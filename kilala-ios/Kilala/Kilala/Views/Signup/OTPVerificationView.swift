@@ -39,13 +39,11 @@ struct OTPVerificationView: View {
     @State private var otp: String = ""
     @State private var isLoading: Bool = false
     @State private var isResending: Bool = false
-    @State private var resendCooldown: Int = 30
+    @State private var resendCooldownResetToken: Int = 0
     @State private var errorMessage: String? = nil
     @State private var infoMessage: String? = nil
 
     @FocusState private var isOTPFieldFocused: Bool
-
-    private let cooldownTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     // MARK: - Computed Properties
 
@@ -162,11 +160,6 @@ struct OTPVerificationView: View {
         .onAppear {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 isOTPFieldFocused = true
-            }
-        }
-        .onReceive(cooldownTimer) { _ in
-            if resendCooldown > 0 {
-                resendCooldown -= 1
             }
         }
     }
@@ -409,45 +402,13 @@ struct OTPVerificationView: View {
             }
             .disabled(!canVerify)
 
-            // Resend OTP Button with Cooldown Timer
-            Button(action: handleResendOTP) {
-                HStack(spacing: 8) {
-                    if isResending {
-                        ProgressView()
-                            .tint(.kilalaGreen)
-                        Text("Sending New Code...")
-                            .font(.kilala(.callout, weight: .semibold))
-                            .foregroundColor(.kilalaInkSecondary)
-                    } else if resendCooldown > 0 {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 14, weight: .semibold))
-                            .accessibilityHidden(true)
-
-                        Text("Resend Code in \(resendCooldown)s")
-                            .font(.kilala(.callout, weight: .semibold))
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 14, weight: .semibold))
-                            .accessibilityHidden(true)
-
-                        Text("Resend Verification Code")
-                            .font(.kilala(.callout, weight: .bold))
-                    }
-                }
-                .foregroundColor(resendCooldown > 0 ? .kilalaInkSecondary : .kilalaGreen)
-                .frame(maxWidth: .infinity)
-                .frame(height: 48)
-                .background(Color.white)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(
-                            resendCooldown > 0 ? Color.kilalaBorder : Color.kilalaMintBorder,
-                            lineWidth: 1
-                        )
-                )
-            }
-            .disabled(isLoading || isResending || resendCooldown > 0)
+            // Resend OTP Button with Isolated Cooldown Timer (prevents full-screen redraws every second)
+            OTPResendCooldownButton(
+                resetToken: resendCooldownResetToken,
+                isLoading: isLoading,
+                isResending: isResending,
+                onResend: handleResendOTP
+            )
 
             // Secondary Cancel / Back Button
             Button {
@@ -568,7 +529,7 @@ struct OTPVerificationView: View {
 
                 await MainActor.run {
                     self.isResending = false
-                    self.resendCooldown = 30
+                    self.resendCooldownResetToken += 1
                     self.infoMessage = "A new 6-digit verification code has been sent to \(email)."
                 }
             } catch {
@@ -576,6 +537,66 @@ struct OTPVerificationView: View {
                     self.isResending = false
                     self.errorMessage = error.localizedDescription
                 }
+            }
+        }
+    }
+}
+
+// MARK: - Isolated Resend Cooldown Button
+
+private struct OTPResendCooldownButton: View {
+    let resetToken: Int
+    let isLoading: Bool
+    let isResending: Bool
+    let onResend: () -> Void
+
+    @State private var remainingSeconds: Int = 30
+
+    var body: some View {
+        Button(action: onResend) {
+            HStack(spacing: 8) {
+                if isResending {
+                    ProgressView()
+                        .tint(.kilalaGreen)
+                    Text("Sending New Code...")
+                        .font(.kilala(.callout, weight: .semibold))
+                        .foregroundColor(.kilalaInkSecondary)
+                } else if remainingSeconds > 0 {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 14, weight: .semibold))
+                        .accessibilityHidden(true)
+
+                    Text("Resend Code in \(remainingSeconds)s")
+                        .font(.kilala(.callout, weight: .semibold))
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 14, weight: .semibold))
+                        .accessibilityHidden(true)
+
+                    Text("Resend Verification Code")
+                        .font(.kilala(.callout, weight: .bold))
+                }
+            }
+            .foregroundColor(remainingSeconds > 0 ? .kilalaInkSecondary : .kilalaGreen)
+            .frame(maxWidth: .infinity)
+            .frame(height: 48)
+            .background(Color.white)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(
+                        remainingSeconds > 0 ? Color.kilalaBorder : Color.kilalaMintBorder,
+                        lineWidth: 1
+                    )
+            )
+        }
+        .disabled(isLoading || isResending || remainingSeconds > 0)
+        .task(id: resetToken) {
+            remainingSeconds = 30
+            while remainingSeconds > 0 && !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                remainingSeconds -= 1
             }
         }
     }
