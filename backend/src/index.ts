@@ -11,7 +11,24 @@ dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 5001;
-const JWT_SECRET = process.env.JWT_SECRET || 'supersecretkilalakey';
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+const ALLOW_MOCK_TEST_HASH = !IS_PRODUCTION;
+
+const resolveJwtSecret = (): string => {
+  const configured = process.env.JWT_SECRET?.trim();
+  if (configured && configured.length >= 32) {
+    return configured;
+  }
+  if (IS_PRODUCTION) {
+    throw new Error('FATAL: JWT_SECRET environment variable must be set (minimum 32 characters) in production.');
+  }
+  if (configured && configured.length > 0) {
+    return configured;
+  }
+  return 'kilala-local-dev-jwt-secret-change-me';
+};
+
+const JWT_SECRET = resolveJwtSecret();
 
 const smtpHost = process.env.SMTP_HOST;
 const smtpPort = process.env.SMTP_PORT ? Number(process.env.SMTP_PORT) : 587;
@@ -38,8 +55,76 @@ const mailTransporter = nodemailer.createTransport(
       }
 );
 
-app.use(cors());
-app.use(express.json());
+const configuredCorsOrigins = (process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+const defaultDevOrigins = IS_PRODUCTION
+  ? []
+  : ['http://localhost:3000', 'http://127.0.0.1:3000', 'http://localhost:5001'];
+
+const allowedCorsOrigins = new Set<string>([
+  ...configuredCorsOrigins,
+  ...defaultDevOrigins
+]);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      // Allow requests with no Origin header (native iOS URLSession, health checks, CLI tools)
+      if (!origin) {
+        return callback(null, true);
+      }
+      if (allowedCorsOrigins.size === 0 || allowedCorsOrigins.has(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error('Not allowed by CORS'));
+    },
+    credentials: true
+  })
+);
+app.use(express.json({ limit: '100kb' }));
+
+// SHARED VALIDATION & SECURITY HELPERS
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+const isValidEmail = (email: string): boolean =>
+  email.length > 0 && email.length <= 254 && EMAIL_REGEX.test(email);
+
+const validatePasswordStrength = (password: unknown): string | null => {
+  if (typeof password !== 'string' || password.length === 0) {
+    return 'Password is required';
+  }
+  if (Buffer.byteLength(password, 'utf8') > 72) {
+    return 'Password must be at most 72 bytes';
+  }
+  const hasMinLength = password.length >= 8;
+  const hasUppercase = /[A-Z]/.test(password);
+  const hasNumber = /[0-9]/.test(password);
+  const hasSpecialChar = /[^A-Za-z0-9]/.test(password);
+  if (!hasMinLength || !hasUppercase || !hasNumber || !hasSpecialChar) {
+    return 'Password must be at least 8 characters and contain an uppercase letter, a number, and a special character';
+  }
+  return null;
+};
+
+const escapeIlikePattern = (value: string): string =>
+  value.replace(/[\\%_]/g, (match) => `\\${match}`);
+
+const parseIsoDateQuery = (raw: unknown): Date | null => {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    return null;
+  }
+  const parsed = new Date(raw.trim());
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
+const ensureSecuritySchema = async () => {
+  await pool.query(
+    'ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INT NOT NULL DEFAULT 1'
+  );
+};
 
 // TYPES & AUTH MIDDLEWARE
 interface JwtPayload {
@@ -47,11 +132,29 @@ interface JwtPayload {
   email: string;
   role: 'LGU_ADMIN' | 'CARDHOLDER' | 'BUSINESS' | 'SUPERADMIN';
   business_id?: string;
+  tv?: number;
 }
 
 interface AuthRequest extends Request {
   user?: JwtPayload;
 }
+
+const signAuthToken = (user: {
+  id: string;
+  email: string;
+  role: 'LGU_ADMIN' | 'CARDHOLDER' | 'BUSINESS' | 'SUPERADMIN';
+  token_version?: number;
+}): string =>
+  jwt.sign(
+    {
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      tv: user.token_version ?? 1
+    },
+    JWT_SECRET,
+    { expiresIn: '24h' }
+  );
 
 const authenticateToken = (req: AuthRequest, res: Response, next: NextFunction) => {
   const authHeader = req.headers['authorization'];
@@ -61,12 +164,31 @@ const authenticateToken = (req: AuthRequest, res: Response, next: NextFunction) 
     return res.status(401).json({ error: 'Access token required' });
   }
 
-  jwt.verify(token, JWT_SECRET, (err, decoded) => {
-    if (err) {
+  jwt.verify(token, JWT_SECRET, async (err, decoded) => {
+    if (err || !decoded || typeof decoded === 'string') {
       return res.status(403).json({ error: 'Invalid or expired token' });
     }
-    req.user = decoded as JwtPayload;
-    next();
+    const payload = decoded as JwtPayload;
+    try {
+      const userRes = await pool.query(
+        'SELECT is_active, COALESCE(token_version, 1) AS token_version FROM users WHERE id = $1',
+        [payload.id]
+      );
+      if (userRes.rows.length === 0) {
+        return res.status(403).json({ error: 'Invalid or expired token' });
+      }
+      const dbUser = userRes.rows[0];
+      const currentVersion = Number(dbUser.token_version ?? 1);
+      const tokenVersion = payload.tv ?? 1;
+      if (!dbUser.is_active || tokenVersion !== currentVersion) {
+        return res.status(403).json({ error: 'Invalid or expired token' });
+      }
+      req.user = payload;
+      next();
+    } catch (dbErr) {
+      console.error('Auth verification error:', dbErr);
+      return res.status(500).json({ error: 'Internal server error' });
+    }
   });
 };
 
@@ -130,7 +252,7 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
     }
 
     let isValidPassword = false;
-    if (user.password_hash === '$2b$10$MockHashForTestingOnly123456789012') {
+    if (ALLOW_MOCK_TEST_HASH && user.password_hash === '$2b$10$MockHashForTestingOnly123456789012') {
       isValidPassword = password === 'MockHashForTestingOnly123456789012';
     } else {
       isValidPassword = await bcrypt.compare(password, user.password_hash);
@@ -142,11 +264,7 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
 
     await pool.query('UPDATE users SET last_login_at = CURRENT_TIMESTAMP WHERE id = $1', [user.id]);
 
-    const token = jwt.sign(
-      { id: user.id, email: user.email, role: user.role },
-      JWT_SECRET,
-      { expiresIn: '24h' }
-    );
+    const token = signAuthToken(user);
 
     res.status(200).json({
       message: 'Login successful',
@@ -387,27 +505,34 @@ app.post('/api/auth/claim-cardholder', async (req: Request, res: Response) => {
 
   const normalizedEmail = String(email).trim().toLowerCase();
 
+  if (!isValidEmail(normalizedEmail)) {
+    return res.status(400).json({ error: 'A valid email address is required' });
+  }
+
+  const passwordError = validatePasswordStrength(password);
+  if (passwordError) {
+    return res.status(400).json({ error: passwordError });
+  }
+
   const client = await pool.connect();
   try {
     await ensureOtpTable();
     await client.query('BEGIN');
 
-    // Only enforce verified OTP if coming from the mobile profile_id flow
-    if (hasProfileId) {
-      const otpVerificationRes = await client.query(
-        `SELECT id FROM otp_verifications
-         WHERE LOWER(email) = $1
-           AND verified = TRUE
-           AND expires_at > NOW() - INTERVAL '30 minutes'
-         ORDER BY expires_at DESC
-         LIMIT 1`,
-        [normalizedEmail]
-      );
+    // Unconditionally enforce verified email OTP before claiming any cardholder account
+    const otpVerificationRes = await client.query(
+      `SELECT id FROM otp_verifications
+       WHERE LOWER(email) = $1
+         AND verified = TRUE
+         AND expires_at > NOW() - INTERVAL '30 minutes'
+       ORDER BY expires_at DESC
+       LIMIT 1`,
+      [normalizedEmail]
+    );
 
-      if (otpVerificationRes.rows.length === 0) {
-        await client.query('ROLLBACK');
-        return res.status(403).json({ error: 'Your email must be verified via OTP before claiming your account.' });
-      }
+    if (otpVerificationRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: 'Your email must be verified via OTP before claiming your account.' });
     }
 
     // Find cardholder profile either by profile_id or by (lgu_id_number + date_of_birth)
@@ -457,11 +582,7 @@ app.post('/api/auth/claim-cardholder', async (req: Request, res: Response) => {
 
     await client.query('COMMIT');
 
-    const token = jwt.sign(
-      { id: newUser.id, email: newUser.email, role: newUser.role },
-      JWT_SECRET,
-      { expiresIn: '24h' }
-    );
+    const token = signAuthToken(newUser);
 
     res.status(201).json({
       message: 'Cardholder account claimed successfully',
@@ -532,11 +653,7 @@ app.post('/api/auth/register-business', async (req: Request, res: Response) => {
 
     await client.query('COMMIT');
 
-    const token = jwt.sign(
-      { id: newUser.id, email: newUser.email, role: newUser.role },
-      JWT_SECRET,
-      { expiresIn: '24h' }
-    );
+    const token = signAuthToken(newUser);
 
     res.status(201).json({
       message: 'Business registered successfully',
@@ -844,6 +961,22 @@ app.post('/api/auth/business/verify-otp', async (req: Request, res: Response) =>
       ? rawAddress.trim()
       : undefined;
 
+  if (!isValidEmail(normalizedEmail)) {
+    return res.status(400).json({ error: 'Please enter a valid email address.' });
+  }
+
+  const passwordError = validatePasswordStrength(password);
+  if (passwordError) {
+    return res.status(400).json({ error: passwordError });
+  }
+
+  if (branchNameValue && branchNameValue.length > 200) {
+    return res.status(400).json({ error: 'Branch name must be at most 200 characters.' });
+  }
+  if (addressValue && addressValue.length > 500) {
+    return res.status(400).json({ error: 'Address must be at most 500 characters.' });
+  }
+
   const client = await pool.connect();
   try {
     await ensureOtpTable();
@@ -971,11 +1104,7 @@ app.post('/api/auth/business/verify-otp', async (req: Request, res: Response) =>
 
     await client.query('COMMIT');
 
-    const token = jwt.sign(
-      { id: newUser.id, email: newUser.email, role: newUser.role },
-      JWT_SECRET,
-      { expiresIn: '24h' }
-    );
+    const token = signAuthToken(newUser);
 
     return res.status(201).json({
       message: 'Business account claimed successfully',
@@ -1031,6 +1160,22 @@ app.post('/api/auth/claim-business', async (req: Request, res: Response) => {
     typeof rawAddress === 'string' && rawAddress.trim() !== ''
       ? rawAddress.trim()
       : undefined;
+
+  if (!isValidEmail(normalizedEmail)) {
+    return res.status(400).json({ error: 'Please enter a valid email address.' });
+  }
+
+  const passwordError = validatePasswordStrength(password);
+  if (passwordError) {
+    return res.status(400).json({ error: passwordError });
+  }
+
+  if (branchNameValue && branchNameValue.length > 200) {
+    return res.status(400).json({ error: 'Branch name must be at most 200 characters.' });
+  }
+  if (addressValue && addressValue.length > 500) {
+    return res.status(400).json({ error: 'Address must be at most 500 characters.' });
+  }
 
   const client = await pool.connect();
   try {
@@ -1158,11 +1303,7 @@ app.post('/api/auth/claim-business', async (req: Request, res: Response) => {
 
     await client.query('COMMIT');
 
-    const token = jwt.sign(
-      { id: newUser.id, email: newUser.email, role: newUser.role },
-      JWT_SECRET,
-      { expiresIn: '24h' }
-    );
+    const token = signAuthToken(newUser);
 
     return res.status(201).json({
       message: 'Business account claimed successfully',
@@ -1205,21 +1346,14 @@ app.post(
       return res.status(400).json({ error: 'Current password and new password are required' });
     }
 
-    const hasMinLength = newPassword.length >= 8;
-    const hasUppercase = /[A-Z]/.test(newPassword);
-    const hasNumber = /[0-9]/.test(newPassword);
-    const hasSpecialChar = /[^A-Za-z0-9]/.test(newPassword);
-
-    if (!hasMinLength || !hasUppercase || !hasNumber || !hasSpecialChar) {
-      return res.status(400).json({
-        error:
-          'Password must be at least 8 characters and contain an uppercase letter, a number, and a special character'
-      });
+    const passwordError = validatePasswordStrength(newPassword);
+    if (passwordError) {
+      return res.status(400).json({ error: passwordError });
     }
 
     try {
       const userRes = await pool.query(
-        'SELECT id, password_hash, is_active FROM users WHERE id = $1',
+        'SELECT id, email, role, password_hash, is_active FROM users WHERE id = $1',
         [req.user!.id]
       );
 
@@ -1233,7 +1367,7 @@ app.post(
       }
 
       let isCurrentValid = false;
-      if (user.password_hash === '$2b$10$MockHashForTestingOnly123456789012') {
+      if (ALLOW_MOCK_TEST_HASH && user.password_hash === '$2b$10$MockHashForTestingOnly123456789012') {
         isCurrentValid = currentPassword === 'MockHashForTestingOnly123456789012';
       } else {
         isCurrentValid = await bcrypt.compare(currentPassword, user.password_hash);
@@ -1255,12 +1389,18 @@ app.post(
       }
 
       const newPasswordHash = await bcrypt.hash(newPassword, 10);
-      await pool.query(
-        'UPDATE users SET password_hash = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+      const updatedUserRes = await pool.query(
+        `UPDATE users
+         SET password_hash = $1,
+             token_version = COALESCE(token_version, 1) + 1,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $2
+         RETURNING id, email, role, token_version`,
         [newPasswordHash, user.id]
       );
 
-      res.status(200).json({ message: 'Password updated successfully' });
+      const refreshedToken = signAuthToken(updatedUserRes.rows[0]);
+      res.status(200).json({ message: 'Password updated successfully', token: refreshedToken });
     } catch (error) {
       console.error('Change password error:', error);
       res.status(500).json({ error: 'Internal server error' });
@@ -1376,10 +1516,7 @@ const handleUpdateCardholderProfile = async (req: AuthRequest, res: Response) =>
       ? rawEmail.trim().toLowerCase()
       : '';
 
-  if (
-    emailValue !== undefined &&
-    (!emailValue || !emailValue.includes('@') || !emailValue.includes('.'))
-  ) {
+  if (emailValue !== undefined && !isValidEmail(emailValue)) {
     return res.status(400).json({ error: 'A valid email address is required' });
   }
 
@@ -1396,6 +1533,13 @@ const handleUpdateCardholderProfile = async (req: AuthRequest, res: Response) =>
       : typeof rawEmergencyContactNumber === 'string'
       ? rawEmergencyContactNumber.trim() || null
       : null;
+
+  if (emergencyContactNameValue && emergencyContactNameValue.length > 150) {
+    return res.status(400).json({ error: 'Emergency contact name must be at most 150 characters' });
+  }
+  if (emergencyContactNumberValue && emergencyContactNumberValue.length > 30) {
+    return res.status(400).json({ error: 'Emergency contact number must be at most 30 characters' });
+  }
 
   const client = await pool.connect();
   try {
@@ -1548,7 +1692,7 @@ app.post(
     const normalizedEmail = String(rawTargetEmail).trim().toLowerCase();
     const trimmedOtp = String(rawOtp).trim();
 
-    if (!normalizedEmail || !normalizedEmail.includes('@') || !normalizedEmail.includes('.')) {
+    if (!isValidEmail(normalizedEmail)) {
       return res.status(400).json({ error: 'A valid email address is required' });
     }
 
@@ -1564,7 +1708,8 @@ app.post(
            AND verified = FALSE
            AND expires_at > NOW()
          ORDER BY expires_at DESC
-         LIMIT 1`,
+         LIMIT 1
+         FOR UPDATE`,
         [normalizedEmail, trimmedOtp]
       );
 
@@ -1583,8 +1728,13 @@ app.post(
         return res.status(409).json({ error: 'Email is already in use by another account' });
       }
 
-      await client.query(
-        'UPDATE users SET email = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+      const updatedUserRes = await client.query(
+        `UPDATE users
+         SET email = $1,
+             token_version = COALESCE(token_version, 1) + 1,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $2
+         RETURNING id, email, role, token_version`,
         [normalizedEmail, userId]
       );
 
@@ -1618,11 +1768,13 @@ app.post(
       await client.query('COMMIT');
 
       const verifiedRow = updatedResult.rows[0];
+      const refreshedToken = updatedUserRes.rows[0] ? signAuthToken(updatedUserRes.rows[0]) : undefined;
       res.status(200).json({
         ...verifiedRow,
         expiry_date: verifiedRow.expiry_date ?? null,
         requires_email_verification: false,
-        pending_email: null
+        pending_email: null,
+        ...(refreshedToken ? { token: refreshedToken } : {})
       });
     } catch (error: any) {
       await client.query('ROLLBACK');
@@ -1768,14 +1920,16 @@ app.get(
 
 // 4.1 Get Logged-in Business Profile
 const handleGetBusinessProfile = async (req: AuthRequest, res: Response) => {
-  const businessId = req.user?.business_id || req.user!.id;
+  const hasExplicitBusinessId = Boolean(req.user?.business_id);
+  const lookupId = req.user?.business_id || req.user!.id;
+  const whereClause = hasExplicitBusinessId ? 'bp.id = $1' : 'bp.user_id = $1';
   try {
     const result = await pool.query(
       `SELECT bp.*, l.municipality_name AS lgu_name
        FROM business_profiles bp
        JOIN lgus l ON l.id = bp.lgu_id
-       WHERE bp.user_id = $1 OR bp.id = $1`,
-      [businessId]
+       WHERE ${whereClause}`,
+      [lookupId]
     );
 
     if (result.rows.length === 0) {
@@ -1842,6 +1996,15 @@ app.put(
       return res.status(400).json({ error: 'Address cannot be empty' });
     }
 
+    if (branchNameValue && branchNameValue.length > 200) {
+      return res.status(400).json({ error: 'Branch name must be at most 200 characters' });
+    }
+
+    if (addressValue && addressValue.length > 500) {
+      return res.status(400).json({ error: 'Address must be at most 500 characters' });
+    }
+
+    const whereClause = req.user?.business_id ? 'bp.id = $5' : 'bp.user_id = $5';
     const updateSql = `
       UPDATE business_profiles bp
       SET branch_name = CASE WHEN $1::boolean THEN $2 ELSE bp.branch_name END,
@@ -1849,7 +2012,7 @@ app.put(
           address = COALESCE($4, bp.address),
           updated_at = CURRENT_TIMESTAMP
       FROM lgus l
-      WHERE (bp.user_id = $5 OR bp.id = $5)
+      WHERE ${whereClause}
         AND l.id = bp.lgu_id
       RETURNING bp.*, l.municipality_name AS lgu_name
     `;
@@ -1927,7 +2090,7 @@ app.post(
     const normalizedEmail = String(rawTargetEmail).trim().toLowerCase();
     const trimmedOtp = String(rawOtp).trim();
 
-    if (!normalizedEmail || !normalizedEmail.includes('@') || !normalizedEmail.includes('.')) {
+    if (!isValidEmail(normalizedEmail)) {
       return res.status(400).json({ error: 'A valid email address is required' });
     }
 
@@ -1943,7 +2106,8 @@ app.post(
            AND verified = FALSE
            AND expires_at > NOW()
          ORDER BY expires_at DESC
-         LIMIT 1`,
+         LIMIT 1
+         FOR UPDATE`,
         [normalizedEmail, trimmedOtp]
       );
 
@@ -1962,8 +2126,13 @@ app.post(
         return res.status(409).json({ error: 'Email is already in use by another account' });
       }
 
-      await client.query(
-        'UPDATE users SET email = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+      const updatedUserRes = await client.query(
+        `UPDATE users
+         SET email = $1,
+             token_version = COALESCE(token_version, 1) + 1,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $2
+         RETURNING id, email, role, token_version`,
         [normalizedEmail, userId]
       );
 
@@ -1983,11 +2152,13 @@ app.post(
 
       await client.query('COMMIT');
 
+      const refreshedToken = updatedUserRes.rows[0] ? signAuthToken(updatedUserRes.rows[0]) : undefined;
       res.status(200).json({
         ...(updatedResult.rows[0] || {}),
         email: normalizedEmail,
         requires_email_verification: false,
-        pending_email: null
+        pending_email: null,
+        ...(refreshedToken ? { token: refreshedToken } : {})
       });
     } catch (error: any) {
       await client.query('ROLLBACK');
@@ -2015,6 +2186,9 @@ app.post(
     }
 
     const cleanedToken = String(qr_token).trim();
+    if (!cleanedToken || cleanedToken.length > 256) {
+      return res.status(400).json({ error: 'Invalid qr_token format' });
+    }
 
     try {
       // 1. Verify the scanning business is accredited
@@ -2207,15 +2381,37 @@ const handleBusinessTransactions = async (
   const businessId = req.user!.id;
   const rawRange =
     typeof req.query.range === 'string' ? req.query.range.trim().toLowerCase() : undefined;
+  const startDate = parseIsoDateQuery(req.query.startDate);
+  const endDate = parseIsoDateQuery(req.query.endDate);
 
-  let intervalFilter = '';
+  const rawLimit = Number(req.query.limit);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 500) : 200;
+  const rawOffset = Number(req.query.offset);
+  const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+
+  let filterClause = '';
+  const filterParams: any[] = [businessId];
+
   if (rawRange === '24h') {
-    intervalFilter = "AND t.created_at >= NOW() - INTERVAL '24 hours'";
+    filterClause += " AND t.created_at >= NOW() - INTERVAL '24 hours'";
   } else if (rawRange === 'week') {
-    intervalFilter = "AND t.created_at >= NOW() - INTERVAL '7 days'";
+    filterClause += " AND t.created_at >= NOW() - INTERVAL '7 days'";
   } else if (rawRange === 'month') {
-    intervalFilter = "AND t.created_at >= NOW() - INTERVAL '1 month'";
+    filterClause += " AND t.created_at >= NOW() - INTERVAL '1 month'";
   }
+
+  if (startDate) {
+    filterParams.push(startDate.toISOString());
+    filterClause += ` AND t.created_at >= $${filterParams.length}`;
+  }
+  if (endDate) {
+    filterParams.push(endDate.toISOString());
+    filterClause += ` AND t.created_at <= $${filterParams.length}`;
+  }
+
+  const listParams = [...filterParams, limit, offset];
+  const limitParamIdx = filterParams.length + 1;
+  const offsetParamIdx = filterParams.length + 2;
 
   try {
     const [listResult, summaryResult] = await Promise.all([
@@ -2234,9 +2430,10 @@ const handleBusinessTransactions = async (
          FROM transactions t
          JOIN cardholder_profiles cp ON cp.id = t.cardholder_id
          WHERE t.business_id = $1
-           ${intervalFilter}
-         ORDER BY t.created_at DESC`,
-        [businessId]
+           ${filterClause}
+         ORDER BY t.created_at DESC
+         LIMIT $${limitParamIdx} OFFSET $${offsetParamIdx}`,
+        listParams
       ),
       pool.query(
         `SELECT COALESCE(SUM(t.discounted_amount), 0) AS total_discounted_amount,
@@ -2245,8 +2442,8 @@ const handleBusinessTransactions = async (
                 COUNT(t.id) AS transaction_count
          FROM transactions t
          WHERE t.business_id = $1
-           ${intervalFilter}`,
-        [businessId]
+           ${filterClause}`,
+        filterParams
       )
     ]);
 
@@ -2303,6 +2500,26 @@ app.get(
 // 4.6 Get Cardholder Transaction History
 const handleCardholderTransactions = async (req: AuthRequest, res: Response) => {
   const userId = req.user!.id;
+  const startDate = parseIsoDateQuery(req.query.startDate);
+  const endDate = parseIsoDateQuery(req.query.endDate);
+  const rawLimit = Number(req.query.limit);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 500) : 200;
+  const rawOffset = Number(req.query.offset);
+  const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+
+  let filterClause = '';
+  const params: any[] = [userId];
+  if (startDate) {
+    params.push(startDate.toISOString());
+    filterClause += ` AND t.created_at >= $${params.length}`;
+  }
+  if (endDate) {
+    params.push(endDate.toISOString());
+    filterClause += ` AND t.created_at <= $${params.length}`;
+  }
+  params.push(limit, offset);
+  const limitParamIdx = params.length - 1;
+  const offsetParamIdx = params.length;
 
   try {
     const result = await pool.query(
@@ -2319,8 +2536,10 @@ const handleCardholderTransactions = async (req: AuthRequest, res: Response) => 
        JOIN cardholder_profiles cp ON cp.id = t.cardholder_id
        JOIN business_profiles bp ON bp.user_id = t.business_id
        WHERE cp.user_id = $1
-       ORDER BY t.created_at DESC`,
-      [userId]
+         ${filterClause}
+       ORDER BY t.created_at DESC
+       LIMIT $${limitParamIdx} OFFSET $${offsetParamIdx}`,
+      params
     );
 
     const transactions = result.rows.map((row) => {
@@ -2527,9 +2746,12 @@ app.get(
         params.push(privilege_type);
         query += ` AND cp.privilege_type = $${params.length}`;
       }
-      if (search) {
-        params.push(`%${search}%`);
-        query += ` AND (cp.first_name ILIKE $${params.length} OR cp.last_name ILIKE $${params.length} OR cp.lgu_id_number ILIKE $${params.length})`;
+      if (search && typeof search === 'string') {
+        const trimmedSearch = search.trim().slice(0, 100);
+        if (trimmedSearch) {
+          params.push(`%${escapeIlikePattern(trimmedSearch)}%`);
+          query += ` AND (cp.first_name ILIKE $${params.length} ESCAPE '\\' OR cp.last_name ILIKE $${params.length} ESCAPE '\\' OR cp.lgu_id_number ILIKE $${params.length} ESCAPE '\\')`;
+        }
       }
 
       query += ' ORDER BY cp.created_at DESC';
@@ -3058,9 +3280,9 @@ app.patch(
 
       const storedHash: string = result.rows[0].password_hash;
 
-      // Same test-account shortcut the login route uses.
+      // Same test-account shortcut the login route uses (non-production only).
       let isValidPassword = false;
-      if (storedHash === "$2b$10$MockHashForTestingOnly123456789012") {
+      if (ALLOW_MOCK_TEST_HASH && storedHash === "$2b$10$MockHashForTestingOnly123456789012") {
         isValidPassword =
           currentPassword === "MockHashForTestingOnly123456789012";
       } else {
@@ -3073,12 +3295,21 @@ app.patch(
       }
 
       const newHash = await bcrypt.hash(newPassword, 10);
-      await pool.query("UPDATE users SET password_hash = $1 WHERE id = $2", [
-        newHash,
-        req.user!.id,
-      ]);
+      const updatedRes = await pool.query(
+        `UPDATE users
+         SET password_hash = $1,
+             token_version = COALESCE(token_version, 1) + 1,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $2
+         RETURNING id, email, role, token_version`,
+        [newHash, req.user!.id],
+      );
 
-      res.status(200).json({ message: "Password updated" });
+      const refreshedToken = updatedRes.rows[0] ? signAuthToken(updatedRes.rows[0]) : undefined;
+      res.status(200).json({
+        message: "Password updated",
+        ...(refreshedToken ? { token: refreshedToken } : {}),
+      });
     } catch (error) {
       console.error("Change password error:", error);
       res.status(500).json({ error: "Internal server error" });
@@ -3190,6 +3421,7 @@ app.listen(PORT, async () => {
     const client = await pool.connect();
     console.log('[server]: Connected to Supabase PostgreSQL successfully!');
     client.release();
+    await ensureSecuritySchema();
     await ensureOtpTable();
   } catch (err) {
     console.error('[server]: Failed to connect to the database', err);
