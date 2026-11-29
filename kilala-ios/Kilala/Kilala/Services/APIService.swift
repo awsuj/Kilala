@@ -83,12 +83,113 @@ class APIService {
     #else
     private let baseURL = "https://kilala-vyn1.onrender.com/api"
     #endif
-    var authToken: String?
-    var currentUserEmail: String?
-    var currentBusinessProfile: BusinessProfile?
-    var currentCardholderProfile: CardholderProfile?
+
+    private static let isRunningUnitTests: Bool = {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }()
+
+    private static let isoQueryDateFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+
+    private let session: URLSession = {
+        if APIService.isRunningUnitTests {
+            return URLSession.shared
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 30
+        config.waitsForConnectivity = false
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        return URLSession(configuration: config)
+    }()
+
+    private let stateLock = NSLock()
+    private var _authToken: String?
+    private var _currentUserEmail: String?
+    private var _currentBusinessProfile: BusinessProfile?
+    private var _currentCardholderProfile: CardholderProfile?
+
+    private struct CacheEntry<Value> {
+        let value: Value
+        let timestamp: Date
+    }
+
+    private let cacheTTL: TimeInterval = 30
+    private var cachedBusinessProfileEntry: CacheEntry<BusinessProfile>?
+    private var cachedCardholderProfileEntry: CacheEntry<CardholderProfile>?
+    private var cachedBusinessTransactions: [String: CacheEntry<[TransactionHistoryItem]>] = [:]
+    private var cachedCardholderTransactions: [String: CacheEntry<[CardholderTransactionHistoryItem]>] = [:]
+
+    var authToken: String? {
+        get { stateLock.withLock { _authToken } }
+        set { stateLock.withLock { _authToken = newValue } }
+    }
+
+    var currentUserEmail: String? {
+        get { stateLock.withLock { _currentUserEmail } }
+        set { stateLock.withLock { _currentUserEmail = newValue } }
+    }
+
+    var currentBusinessProfile: BusinessProfile? {
+        get { stateLock.withLock { _currentBusinessProfile } }
+        set { stateLock.withLock { _currentBusinessProfile = newValue } }
+    }
+
+    var currentCardholderProfile: CardholderProfile? {
+        get { stateLock.withLock { _currentCardholderProfile } }
+        set { stateLock.withLock { _currentCardholderProfile = newValue } }
+    }
     
     private init() {} // Prevent multiple instances
+
+    func clearInMemoryCaches() {
+        stateLock.withLock {
+            cachedBusinessProfileEntry = nil
+            cachedCardholderProfileEntry = nil
+            cachedBusinessTransactions.removeAll()
+            cachedCardholderTransactions.removeAll()
+        }
+    }
+
+    func invalidateTransactionCaches() {
+        stateLock.withLock {
+            cachedBusinessTransactions.removeAll()
+            cachedCardholderTransactions.removeAll()
+        }
+    }
+
+    private func performData(for request: URLRequest) async throws -> (Data, URLResponse) {
+        var preparedRequest = request
+        preparedRequest.timeoutInterval = 15
+        preparedRequest.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        return try await session.data(for: preparedRequest)
+    }
+
+    private func performData(from url: URL) async throws -> (Data, URLResponse) {
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        return try await performData(for: request)
+    }
+
+    private func updateRefreshedTokenIfPresent(from data: Data) {
+        struct TokenContainer: Decodable {
+            let token: String?
+        }
+        guard let refreshed = (try? JSONDecoder().decode(TokenContainer.self, from: data))?.token?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !refreshed.isEmpty else {
+            return
+        }
+        self.authToken = refreshed
+        Task { @MainActor in
+            SessionManager.shared.updateAuthToken(refreshed)
+        }
+    }
 
     private func decodeBackendError(
         from data: Data,
@@ -143,7 +244,7 @@ class APIService {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
         // Execute the network call
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         // Check for HTTP errors (e.g., 401 Unauthorized)
         guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
@@ -163,9 +264,17 @@ class APIService {
         return loginResponse
     }
     
-    func getCardholderProfile(token: String) async throws -> CardholderProfile {
+    func getCardholderProfile(token: String, forceRefresh: Bool = false) async throws -> CardholderProfile {
         let activeToken = token.isEmpty ? (self.authToken ?? "") : token
         self.authToken = activeToken
+
+        if !forceRefresh && !Self.isRunningUnitTests {
+            if let cached = stateLock.withLock({ cachedCardholderProfileEntry }),
+               Date().timeIntervalSince(cached.timestamp) < cacheTTL {
+                return cached.value
+            }
+        }
+
         guard let url = URL(string: "\(baseURL)/cardholder/me") else {
             throw URLError(.badURL)
         }
@@ -174,7 +283,7 @@ class APIService {
         request.httpMethod = "GET"
         request.setValue("Bearer \(activeToken)", forHTTPHeaderField: "Authorization")
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -188,6 +297,9 @@ class APIService {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let profile = try decoder.decode(CardholderProfile.self, from: data)
         self.currentCardholderProfile = profile
+        stateLock.withLock {
+            cachedCardholderProfileEntry = CacheEntry(value: profile, timestamp: Date())
+        }
         if let profileEmail = profile.email, !profileEmail.isEmpty {
             self.currentUserEmail = profileEmail
         }
@@ -212,7 +324,7 @@ class APIService {
         let body = ["qr_token": qrToken.trimmingCharacters(in: .whitespacesAndNewlines)]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -239,7 +351,7 @@ class APIService {
             throw URLError(.badURL)
         }
         
-        let (data, response) = try await URLSession.shared.data(from: url)
+        let (data, response) = try await performData(from: url)
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
@@ -261,7 +373,7 @@ class APIService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -323,7 +435,7 @@ class APIService {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -385,7 +497,7 @@ class APIService {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -484,7 +596,7 @@ class APIService {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -578,7 +690,7 @@ class APIService {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -696,7 +808,7 @@ class APIService {
         
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -734,7 +846,7 @@ class APIService {
         let body: [String: String] = ["email": email]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -771,7 +883,7 @@ class APIService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -804,7 +916,7 @@ class APIService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -855,7 +967,7 @@ class APIService {
         )
         request.httpBody = try JSONEncoder().encode(payload)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
@@ -870,27 +982,27 @@ class APIService {
         
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return try decoder.decode(TransactionRecordResponse.self, from: data)
+        let decoded = try decoder.decode(TransactionRecordResponse.self, from: data)
+        invalidateTransactionCaches()
+        return decoded
     }
 
     func fetchBusinessTransactions(
         startDate: Date? = nil,
-        endDate: Date? = nil
+        endDate: Date? = nil,
+        forceRefresh: Bool = false
     ) async throws -> [TransactionHistoryItem] {
         var components = URLComponents(string: "\(baseURL)/transactions/business")
         var queryItems: [URLQueryItem] = []
 
-        let isoFormatter = ISO8601DateFormatter()
-        isoFormatter.formatOptions = [.withInternetDateTime]
-
         if let startDate {
             let startOfDay = Calendar.current.startOfDay(for: startDate)
-            queryItems.append(URLQueryItem(name: "startDate", value: isoFormatter.string(from: startOfDay)))
+            queryItems.append(URLQueryItem(name: "startDate", value: Self.isoQueryDateFormatter.string(from: startOfDay)))
         }
         if let endDate {
             let startOfEndDay = Calendar.current.startOfDay(for: endDate)
             let endOfDay = Calendar.current.date(byAdding: DateComponents(day: 1, second: -1), to: startOfEndDay) ?? endDate
-            queryItems.append(URLQueryItem(name: "endDate", value: isoFormatter.string(from: endOfDay)))
+            queryItems.append(URLQueryItem(name: "endDate", value: Self.isoQueryDateFormatter.string(from: endOfDay)))
         }
 
         if !queryItems.isEmpty {
@@ -903,12 +1015,20 @@ class APIService {
         guard let token = authToken else {
             throw URLError(.userAuthenticationRequired)
         }
+
+        let cacheKey = url.absoluteString
+        if !forceRefresh && !Self.isRunningUnitTests {
+            if let cached = stateLock.withLock({ cachedBusinessTransactions[cacheKey] }),
+               Date().timeIntervalSince(cached.timestamp) < cacheTTL {
+                return cached.value
+            }
+        }
         
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
@@ -923,17 +1043,24 @@ class APIService {
         
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let resolvedItems: [TransactionHistoryItem]
         if let items = try? decoder.decode([TransactionHistoryItem].self, from: data) {
-            return items
+            resolvedItems = items
+        } else {
+            let summary = try decoder.decode(BusinessDashboardSummary.self, from: data)
+            resolvedItems = summary.transactions ?? []
         }
-        let summary = try decoder.decode(BusinessDashboardSummary.self, from: data)
-        return summary.transactions ?? []
+        stateLock.withLock {
+            cachedBusinessTransactions[cacheKey] = CacheEntry(value: resolvedItems, timestamp: Date())
+        }
+        return resolvedItems
     }
 
     func fetchCardholderTransactions(
         token: String? = nil,
         startDate: Date? = nil,
-        endDate: Date? = nil
+        endDate: Date? = nil,
+        forceRefresh: Bool = false
     ) async throws -> [CardholderTransactionHistoryItem] {
         if let token, !token.isEmpty {
             self.authToken = token
@@ -941,17 +1068,14 @@ class APIService {
         var components = URLComponents(string: "\(baseURL)/transactions/cardholder")
         var queryItems: [URLQueryItem] = []
 
-        let isoFormatter = ISO8601DateFormatter()
-        isoFormatter.formatOptions = [.withInternetDateTime]
-
         if let startDate {
             let startOfDay = Calendar.current.startOfDay(for: startDate)
-            queryItems.append(URLQueryItem(name: "startDate", value: isoFormatter.string(from: startOfDay)))
+            queryItems.append(URLQueryItem(name: "startDate", value: Self.isoQueryDateFormatter.string(from: startOfDay)))
         }
         if let endDate {
             let startOfEndDay = Calendar.current.startOfDay(for: endDate)
             let endOfDay = Calendar.current.date(byAdding: DateComponents(day: 1, second: -1), to: startOfEndDay) ?? endDate
-            queryItems.append(URLQueryItem(name: "endDate", value: isoFormatter.string(from: endOfDay)))
+            queryItems.append(URLQueryItem(name: "endDate", value: Self.isoQueryDateFormatter.string(from: endOfDay)))
         }
 
         if !queryItems.isEmpty {
@@ -964,12 +1088,20 @@ class APIService {
         guard let activeToken = (token?.isEmpty == false ? token : authToken), !activeToken.isEmpty else {
             throw URLError(.userAuthenticationRequired)
         }
+
+        let cacheKey = url.absoluteString
+        if !forceRefresh && !Self.isRunningUnitTests {
+            if let cached = stateLock.withLock({ cachedCardholderTransactions[cacheKey] }),
+               Date().timeIntervalSince(cached.timestamp) < cacheTTL {
+                return cached.value
+            }
+        }
         
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.setValue("Bearer \(activeToken)", forHTTPHeaderField: "Authorization")
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
@@ -984,7 +1116,11 @@ class APIService {
         
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return try decoder.decode([CardholderTransactionHistoryItem].self, from: data)
+        let items = try decoder.decode([CardholderTransactionHistoryItem].self, from: data)
+        stateLock.withLock {
+            cachedCardholderTransactions[cacheKey] = CacheEntry(value: items, timestamp: Date())
+        }
+        return items
     }
 
     func fetchBusinessDashboardSummary(range: String = "24h") async throws -> BusinessDashboardSummary {
@@ -1001,7 +1137,7 @@ class APIService {
         request.httpMethod = "GET"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
@@ -1019,7 +1155,14 @@ class APIService {
         return try decoder.decode(BusinessDashboardSummary.self, from: data)
     }
 
-    func fetchBusinessProfile() async throws -> BusinessProfile {
+    func fetchBusinessProfile(forceRefresh: Bool = false) async throws -> BusinessProfile {
+        if !forceRefresh && !Self.isRunningUnitTests {
+            if let cached = stateLock.withLock({ cachedBusinessProfileEntry }),
+               Date().timeIntervalSince(cached.timestamp) < cacheTTL {
+                return cached.value
+            }
+        }
+
         guard let url = URL(string: "\(baseURL)/business/me") else {
             throw URLError(.badURL)
         }
@@ -1031,7 +1174,7 @@ class APIService {
         request.httpMethod = "GET"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
@@ -1048,6 +1191,9 @@ class APIService {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let profile = try decoder.decode(BusinessProfile.self, from: data)
         self.currentBusinessProfile = profile
+        stateLock.withLock {
+            cachedBusinessProfileEntry = CacheEntry(value: profile, timestamp: Date())
+        }
         Task { @MainActor in
             SessionManager.shared.updateCachedBusinessProfile(profile)
         }
@@ -1074,7 +1220,7 @@ class APIService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
@@ -1091,6 +1237,9 @@ class APIService {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let updatedProfile = try decoder.decode(BusinessProfile.self, from: data)
         self.currentBusinessProfile = updatedProfile
+        stateLock.withLock {
+            cachedBusinessProfileEntry = CacheEntry(value: updatedProfile, timestamp: Date())
+        }
         Task { @MainActor in
             SessionManager.shared.updateCachedBusinessProfile(updatedProfile)
         }
@@ -1136,7 +1285,7 @@ class APIService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -1168,6 +1317,9 @@ class APIService {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let updatedProfile = try decoder.decode(CardholderProfile.self, from: data)
         self.currentCardholderProfile = updatedProfile
+        stateLock.withLock {
+            cachedCardholderProfileEntry = CacheEntry(value: updatedProfile, timestamp: Date())
+        }
         let resolvedEmail: String?
         if let verifiedEmail = updatedProfile.email, !verifiedEmail.isEmpty {
             self.currentUserEmail = verifiedEmail
@@ -1216,7 +1368,7 @@ class APIService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -1248,6 +1400,10 @@ class APIService {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let verifiedProfile = try decoder.decode(CardholderProfile.self, from: data)
         self.currentCardholderProfile = verifiedProfile
+        stateLock.withLock {
+            cachedCardholderProfileEntry = CacheEntry(value: verifiedProfile, timestamp: Date())
+        }
+        updateRefreshedTokenIfPresent(from: data)
         let verifiedEmail = verifiedProfile.email ?? trimmedEmail
         self.currentUserEmail = verifiedEmail
         Task { @MainActor in
@@ -1283,7 +1439,7 @@ class APIService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -1361,7 +1517,7 @@ class APIService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -1419,7 +1575,7 @@ class APIService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -1456,7 +1612,11 @@ class APIService {
         let updatedProfile = try? decoder.decode(BusinessProfile.self, from: data)
         if let updatedProfile {
             self.currentBusinessProfile = updatedProfile
+            stateLock.withLock {
+                cachedBusinessProfileEntry = CacheEntry(value: updatedProfile, timestamp: Date())
+            }
         }
+        updateRefreshedTokenIfPresent(from: data)
         let decoded = try? decoder.decode(VerifyBusinessEmailResponse.self, from: data)
         let verifiedEmail = (decoded?.email?.isEmpty == false ? decoded?.email : nil) ?? trimmedEmail
         self.currentUserEmail = verifiedEmail
@@ -1496,20 +1656,28 @@ class APIService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
         }
 
-        if httpResponse.statusCode == 400 || httpResponse.statusCode == 401 {
+        if httpResponse.statusCode == 400 {
             let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
             throw APIError.badRequest(
                 backendError?.error ?? "Unable to change password. Please verify your current password."
             )
         }
 
-        if httpResponse.statusCode == 403 || httpResponse.statusCode == 409 {
+        if httpResponse.statusCode == 401 || httpResponse.statusCode == 403 {
+            handleSessionUnauthorizedIfNeeded(statusCode: httpResponse.statusCode, data: data)
+            let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
+            throw APIError.badRequest(
+                backendError?.error ?? "Session expired. Please sign in again."
+            )
+        }
+
+        if httpResponse.statusCode == 409 {
             let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
             throw APIError.conflict(
                 backendError?.error ?? "Unable to change password."
@@ -1522,6 +1690,8 @@ class APIService {
                 backendError?.error ?? "Unable to update password. Please try again."
             )
         }
+
+        updateRefreshedTokenIfPresent(from: data)
     }
 
 }
