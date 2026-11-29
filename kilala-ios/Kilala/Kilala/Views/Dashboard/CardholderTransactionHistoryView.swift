@@ -13,6 +13,7 @@ struct CardholderTransactionHistoryView: View {
     var showBrandLogo: Bool = true
 
     @State private var transactions: [CardholderTransactionHistoryItem] = []
+    @State private var groupedTransactions: [CardholderTransactionDateGroup] = []
     @State private var searchText: String = ""
     @State private var filterStartDate: Date? = nil
     @State private var filterEndDate: Date? = nil
@@ -20,6 +21,12 @@ struct CardholderTransactionHistoryView: View {
     @State private var selectedTransaction: CardholderTransactionHistoryItem? = nil
     @State private var isLoading: Bool = false
     @State private var errorMessage: String? = nil
+
+    private var dateFilterKey: String {
+        let startKey = filterStartDate.map { String(Int($0.timeIntervalSince1970)) } ?? "nil"
+        let endKey = filterEndDate.map { String(Int($0.timeIntervalSince1970)) } ?? "nil"
+        return "\(startKey)-\(endKey)"
+    }
 
     private var hasActiveDateFilter: Bool {
         filterStartDate != nil && filterEndDate != nil
@@ -30,7 +37,7 @@ struct CardholderTransactionHistoryView: View {
         return TransactionDateFormatting.formatRange(start: start, end: end)
     }
 
-    private var filteredTransactions: [CardholderTransactionHistoryItem] {
+    private func recomputeGroupedTransactions() {
         var result = transactions
 
         if let start = filterStartDate, let end = filterEndDate {
@@ -48,16 +55,15 @@ struct CardholderTransactionHistoryView: View {
         }
 
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return result }
-        return result.filter { item in
-            item.businessName.localizedCaseInsensitiveContains(query) ||
-            (item.branchName?.localizedCaseInsensitiveContains(query) ?? false) ||
-            item.formattedCategory.localizedCaseInsensitiveContains(query)
+        if !query.isEmpty {
+            result = result.filter { item in
+                item.businessName.localizedCaseInsensitiveContains(query) ||
+                (item.branchName?.localizedCaseInsensitiveContains(query) ?? false) ||
+                item.formattedCategory.localizedCaseInsensitiveContains(query)
+            }
         }
-    }
 
-    private var groupedTransactions: [CardholderTransactionDateGroup] {
-        Self.groupByDate(filteredTransactions)
+        groupedTransactions = Self.groupByDate(result)
     }
 
     private static func groupByDate(
@@ -122,7 +128,7 @@ struct CardholderTransactionHistoryView: View {
                         if isLoading && transactions.isEmpty {
                             loadingCard
                                 .padding(.top, 8)
-                        } else if filteredTransactions.isEmpty {
+                        } else if groupedTransactions.isEmpty {
                             emptyStateCard
                                 .padding(.top, 8)
                         } else {
@@ -134,7 +140,7 @@ struct CardholderTransactionHistoryView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .refreshable {
-                    await loadTransactions()
+                    await loadTransactions(forceRefresh: true)
                 }
             }
         }
@@ -142,8 +148,16 @@ struct CardholderTransactionHistoryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(showBrandLogo ? .hidden : .visible, for: .navigationBar)
         .toolbarBackground(Color.kilalaPaper, for: .navigationBar)
-        .task {
-            await loadTransactions()
+        .task(id: dateFilterKey) {
+            await loadTransactions(forceRefresh: false)
+        }
+        .task(id: searchText) {
+            let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+            }
+            recomputeGroupedTransactions()
         }
         .sheet(isPresented: $isShowingDatePicker) {
             CardholderTransactionDateRangeSheet(
@@ -154,17 +168,11 @@ struct CardholderTransactionHistoryView: View {
                         filterStartDate = nil
                         filterEndDate = nil
                     }
-                    Task {
-                        await loadTransactions()
-                    }
                 },
                 onApply: { start, end in
                     withAnimation(.easeInOut(duration: 0.2)) {
                         filterStartDate = start
                         filterEndDate = end
-                    }
-                    Task {
-                        await loadTransactions()
                     }
                 }
             )
@@ -273,9 +281,6 @@ struct CardholderTransactionHistoryView: View {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         filterStartDate = nil
                         filterEndDate = nil
-                    }
-                    Task {
-                        await loadTransactions()
                     }
                 } label: {
                     Image(systemName: "xmark")
@@ -386,9 +391,6 @@ struct CardholderTransactionHistoryView: View {
                             filterStartDate = nil
                             filterEndDate = nil
                         }
-                        Task {
-                            await loadTransactions()
-                        }
                     }
                     .font(.kilala(.footnote, weight: .bold))
                     .foregroundColor(.kilalaGreen)
@@ -422,7 +424,7 @@ struct CardholderTransactionHistoryView: View {
 
             Button("Retry") {
                 Task {
-                    await loadTransactions()
+                    await loadTransactions(forceRefresh: true)
                 }
             }
             .font(.kilala(.footnote, weight: .bold))
@@ -443,7 +445,7 @@ struct CardholderTransactionHistoryView: View {
 
     // MARK: - Data Loading
 
-    private func loadTransactions() async {
+    private func loadTransactions(forceRefresh: Bool = false) async {
         isLoading = true
         errorMessage = nil
 
@@ -452,8 +454,10 @@ struct CardholderTransactionHistoryView: View {
             transactions = try await APIService.shared.fetchCardholderTransactions(
                 token: activeToken,
                 startDate: filterStartDate,
-                endDate: filterEndDate
+                endDate: filterEndDate,
+                forceRefresh: forceRefresh
             )
+            recomputeGroupedTransactions()
             isLoading = false
         } catch is CancellationError {
             // Task cancelled
@@ -482,8 +486,8 @@ struct CardholderChronologicalTransactionList: View {
         LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
             ForEach(groups) { group in
                 Section {
-                    VStack(spacing: 0) {
-                        ForEach(Array(group.items.enumerated()), id: \.element.id) { itemIndex, item in
+                    LazyVStack(spacing: 0) {
+                        ForEach(group.items) { item in
                             Button {
                                 onSelect(item)
                             } label: {
@@ -495,7 +499,7 @@ struct CardholderChronologicalTransactionList: View {
                             }
                             .buttonStyle(.plain)
 
-                            if itemIndex < group.items.count - 1 {
+                            if item.id != group.items.last?.id {
                                 Rectangle()
                                     .fill(Color.kilalaMintBorder)
                                     .frame(height: 1)
