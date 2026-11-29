@@ -11,13 +11,10 @@ import Combine
 import Foundation
 import Security
 
-private enum KeychainTokenStore {
+private enum KeychainSecureStore {
     private static let service = Bundle.main.bundleIdentifier ?? "com.kilala.ios"
-    private static let account = "kilala.auth.jwt"
 
-    static func save(_ token: String) {
-        guard let data = token.data(using: .utf8) else { return }
-
+    static func saveData(_ data: Data, account: String) {
         let baseQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -44,7 +41,7 @@ private enum KeychainTokenStore {
         SecItemAdd(addQuery as CFDictionary, nil)
     }
 
-    static func load() -> String? {
+    static func loadData(account: String) -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -55,22 +52,44 @@ private enum KeychainTokenStore {
 
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess,
-              let data = result as? Data,
-              let token = String(data: data, encoding: .utf8),
-              !token.isEmpty else {
+        guard status == errSecSuccess, let data = result as? Data, !data.isEmpty else {
             return nil
         }
-        return token
+        return data
     }
 
-    static func delete() {
+    static func delete(account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
         SecItemDelete(query as CFDictionary)
+    }
+
+    static func saveString(_ value: String, account: String) {
+        guard let data = value.data(using: .utf8) else { return }
+        saveData(data, account: account)
+    }
+
+    static func loadString(account: String) -> String? {
+        guard let data = loadData(account: account),
+              let value = String(data: data, encoding: .utf8),
+              !value.isEmpty else {
+            return nil
+        }
+        return value
+    }
+
+    static func saveCodable<T: Encodable>(_ value: T, account: String) {
+        if let data = try? JSONEncoder().encode(value) {
+            saveData(data, account: account)
+        }
+    }
+
+    static func loadCodable<T: Decodable>(_ type: T.Type, account: String) -> T? {
+        guard let data = loadData(account: account) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
     }
 }
 
@@ -80,7 +99,14 @@ final class SessionManager: ObservableObject {
 
     @Published private(set) var session: LoginResponse?
 
-    private enum StorageKey {
+    private enum KeychainAccount {
+        static let jwt = "kilala.auth.jwt"
+        static let user = "kilala.session.user"
+        static let businessProfile = "kilala.session.businessProfile"
+        static let cardholderProfile = "kilala.session.cardholderProfile"
+    }
+
+    private enum LegacyDefaultsKey {
         static let user = "kilala.session.user"
         static let businessProfile = "kilala.session.businessProfile"
         static let cardholderProfile = "kilala.session.cardholderProfile"
@@ -97,8 +123,10 @@ final class SessionManager: ObservableObject {
     // MARK: - Restore on Launch
 
     private func restoreSession() {
-        let savedToken = KeychainTokenStore.load()
-        let savedUser: User? = loadCodable(User.self, forKey: StorageKey.user)
+        migrateLegacyDefaultsToKeychainIfNeeded()
+
+        let savedToken = KeychainSecureStore.loadString(account: KeychainAccount.jwt)
+        let savedUser: User? = KeychainSecureStore.loadCodable(User.self, account: KeychainAccount.user)
 
         guard let token = savedToken, !token.isEmpty, let user = savedUser else {
             // Clean up any partial/orphaned state without overwriting an unrelated fresh install
@@ -110,8 +138,14 @@ final class SessionManager: ObservableObject {
             return
         }
 
-        let cachedBusinessProfile = loadCodable(BusinessProfile.self, forKey: StorageKey.businessProfile)
-        let cachedCardholderProfile = loadCodable(CardholderProfile.self, forKey: StorageKey.cardholderProfile)
+        let cachedBusinessProfile = KeychainSecureStore.loadCodable(
+            BusinessProfile.self,
+            account: KeychainAccount.businessProfile
+        )
+        let cachedCardholderProfile = KeychainSecureStore.loadCodable(
+            CardholderProfile.self,
+            account: KeychainAccount.cardholderProfile
+        )
 
         APIService.shared.authToken = token
         APIService.shared.currentUserEmail = user.email
@@ -126,6 +160,28 @@ final class SessionManager: ObservableObject {
         self.needsLaunchRefresh = true
     }
 
+    /// Migrates any legacy UserDefaults-stored session metadata into Keychain and removes plaintext copies.
+    private func migrateLegacyDefaultsToKeychainIfNeeded() {
+        if let legacyUserData = defaults.data(forKey: LegacyDefaultsKey.user) {
+            if KeychainSecureStore.loadData(account: KeychainAccount.user) == nil {
+                KeychainSecureStore.saveData(legacyUserData, account: KeychainAccount.user)
+            }
+            defaults.removeObject(forKey: LegacyDefaultsKey.user)
+        }
+        if let legacyBizData = defaults.data(forKey: LegacyDefaultsKey.businessProfile) {
+            if KeychainSecureStore.loadData(account: KeychainAccount.businessProfile) == nil {
+                KeychainSecureStore.saveData(legacyBizData, account: KeychainAccount.businessProfile)
+            }
+            defaults.removeObject(forKey: LegacyDefaultsKey.businessProfile)
+        }
+        if let legacyCardData = defaults.data(forKey: LegacyDefaultsKey.cardholderProfile) {
+            if KeychainSecureStore.loadData(account: KeychainAccount.cardholderProfile) == nil {
+                KeychainSecureStore.saveData(legacyCardData, account: KeychainAccount.cardholderProfile)
+            }
+            defaults.removeObject(forKey: LegacyDefaultsKey.cardholderProfile)
+        }
+    }
+
     // MARK: - Persist Session
 
     func saveSession(
@@ -133,35 +189,36 @@ final class SessionManager: ObservableObject {
         businessProfile: BusinessProfile? = nil,
         cardholderProfile: CardholderProfile? = nil
     ) {
-        KeychainTokenStore.save(loginResponse.token)
-        saveCodable(loginResponse.user, forKey: StorageKey.user)
+        KeychainSecureStore.saveString(loginResponse.token, account: KeychainAccount.jwt)
+        KeychainSecureStore.saveCodable(loginResponse.user, account: KeychainAccount.user)
+        purgeLegacyUserDefaults()
 
         switch loginResponse.user.role {
         case .business:
             let resolvedProfile = businessProfile ?? APIService.shared.currentBusinessProfile
             if let resolvedProfile {
-                saveCodable(resolvedProfile, forKey: StorageKey.businessProfile)
+                KeychainSecureStore.saveCodable(resolvedProfile, account: KeychainAccount.businessProfile)
             } else {
-                defaults.removeObject(forKey: StorageKey.businessProfile)
+                KeychainSecureStore.delete(account: KeychainAccount.businessProfile)
             }
-            defaults.removeObject(forKey: StorageKey.cardholderProfile)
+            KeychainSecureStore.delete(account: KeychainAccount.cardholderProfile)
             APIService.shared.currentBusinessProfile = resolvedProfile
             APIService.shared.currentCardholderProfile = nil
 
         case .cardholder:
             let resolvedProfile = cardholderProfile ?? APIService.shared.currentCardholderProfile
             if let resolvedProfile {
-                saveCodable(resolvedProfile, forKey: StorageKey.cardholderProfile)
+                KeychainSecureStore.saveCodable(resolvedProfile, account: KeychainAccount.cardholderProfile)
             } else {
-                defaults.removeObject(forKey: StorageKey.cardholderProfile)
+                KeychainSecureStore.delete(account: KeychainAccount.cardholderProfile)
             }
-            defaults.removeObject(forKey: StorageKey.businessProfile)
+            KeychainSecureStore.delete(account: KeychainAccount.businessProfile)
             APIService.shared.currentCardholderProfile = resolvedProfile
             APIService.shared.currentBusinessProfile = nil
 
         case .lguAdmin, .superAdmin:
-            defaults.removeObject(forKey: StorageKey.businessProfile)
-            defaults.removeObject(forKey: StorageKey.cardholderProfile)
+            KeychainSecureStore.delete(account: KeychainAccount.businessProfile)
+            KeychainSecureStore.delete(account: KeychainAccount.cardholderProfile)
             APIService.shared.currentBusinessProfile = nil
             APIService.shared.currentCardholderProfile = nil
         }
@@ -173,16 +230,31 @@ final class SessionManager: ObservableObject {
         self.session = loginResponse
     }
 
-    // MARK: - Profile & Email Cache Updates
+    // MARK: - Profile, Token & Email Cache Updates
+
+    func updateAuthToken(_ newToken: String) {
+        let trimmed = newToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let currentSession = session else { return }
+
+        KeychainSecureStore.saveString(trimmed, account: KeychainAccount.jwt)
+        APIService.shared.authToken = trimmed
+        guard currentSession.token != trimmed else { return }
+
+        self.session = LoginResponse(
+            message: currentSession.message,
+            token: trimmed,
+            user: currentSession.user
+        )
+    }
 
     func updateCachedBusinessProfile(_ profile: BusinessProfile) {
         guard session != nil else { return }
-        saveCodable(profile, forKey: StorageKey.businessProfile)
+        KeychainSecureStore.saveCodable(profile, account: KeychainAccount.businessProfile)
     }
 
     func updateCachedCardholderProfile(_ profile: CardholderProfile) {
         guard session != nil else { return }
-        saveCodable(profile, forKey: StorageKey.cardholderProfile)
+        KeychainSecureStore.saveCodable(profile, account: KeychainAccount.cardholderProfile)
         if let email = profile.email?.trimmingCharacters(in: .whitespacesAndNewlines),
            !email.isEmpty {
             updateUserEmail(email)
@@ -201,7 +273,7 @@ final class SessionManager: ObservableObject {
             email: trimmed,
             role: currentSession.user.role
         )
-        saveCodable(updatedUser, forKey: StorageKey.user)
+        KeychainSecureStore.saveCodable(updatedUser, account: KeychainAccount.user)
         self.session = LoginResponse(
             message: currentSession.message,
             token: currentSession.token,
@@ -248,6 +320,7 @@ final class SessionManager: ObservableObject {
 
     private func clearSession() {
         clearPersistedStorage()
+        APIService.shared.clearInMemoryCaches()
         APIService.shared.authToken = nil
         APIService.shared.currentUserEmail = nil
         APIService.shared.currentBusinessProfile = nil
@@ -257,22 +330,16 @@ final class SessionManager: ObservableObject {
     }
 
     private func clearPersistedStorage() {
-        KeychainTokenStore.delete()
-        defaults.removeObject(forKey: StorageKey.user)
-        defaults.removeObject(forKey: StorageKey.businessProfile)
-        defaults.removeObject(forKey: StorageKey.cardholderProfile)
+        KeychainSecureStore.delete(account: KeychainAccount.jwt)
+        KeychainSecureStore.delete(account: KeychainAccount.user)
+        KeychainSecureStore.delete(account: KeychainAccount.businessProfile)
+        KeychainSecureStore.delete(account: KeychainAccount.cardholderProfile)
+        purgeLegacyUserDefaults()
     }
 
-    // MARK: - UserDefaults Codable Helpers
-
-    private func saveCodable<T: Encodable>(_ value: T, forKey key: String) {
-        if let data = try? JSONEncoder().encode(value) {
-            defaults.set(data, forKey: key)
-        }
-    }
-
-    private func loadCodable<T: Decodable>(_ type: T.Type, forKey key: String) -> T? {
-        guard let data = defaults.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(type, from: data)
+    private func purgeLegacyUserDefaults() {
+        defaults.removeObject(forKey: LegacyDefaultsKey.user)
+        defaults.removeObject(forKey: LegacyDefaultsKey.businessProfile)
+        defaults.removeObject(forKey: LegacyDefaultsKey.cardholderProfile)
     }
 }
