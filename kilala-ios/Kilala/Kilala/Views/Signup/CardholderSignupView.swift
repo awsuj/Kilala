@@ -396,6 +396,13 @@ struct CardholderSignupView: View {
 
     // MARK: - Actions & Networking
 
+    private static let dobFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter
+    }()
+
     private func handleVerifyRecord() {
         focusedField = nil
         errorMessage = nil
@@ -413,10 +420,7 @@ struct CardholderSignupView: View {
 
         isLoading = true
 
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        let formattedDOB = formatter.string(from: dateOfBirth)
+        let formattedDOB = Self.dobFormatter.string(from: dateOfBirth)
 
         Task {
             do {
