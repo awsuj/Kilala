@@ -178,7 +178,9 @@ struct BusinessDashboardView: View {
             totalDiscountedSales = summary.totalDiscountedSales
             totalOriginalAmount = summary.totalOriginalAmount ?? (summary.totalDiscountedAmount + summary.totalDiscountedSales)
             transactionCount = summary.transactionCount ?? (summary.transactions?.count ?? 0)
-            recentTransactions = summary.transactions ?? []
+            let rawItems = summary.transactions ?? []
+            let keyed = rawItems.map { (item: $0, date: TransactionDateFormatting.parse($0.createdAt) ?? Date.distantPast) }
+            recentTransactions = Array(keyed.sorted { $0.date > $1.date }.prefix(5).map(\.item))
             isLoading = false
         } catch is CancellationError {
             // Task cancelled by rapid timeframe switch
@@ -376,12 +378,7 @@ private struct BusinessHomeView: View {
     // MARK: - Recent Activity Section
 
     private var sortedRecentTransactions: [TransactionHistoryItem] {
-        let sortedNewestFirst = recentTransactions.sorted { lhs, rhs in
-            let leftDate = TransactionDateFormatting.parse(lhs.createdAt) ?? Date.distantPast
-            let rightDate = TransactionDateFormatting.parse(rhs.createdAt) ?? Date.distantPast
-            return leftDate > rightDate
-        }
-        return Array(sortedNewestFirst.prefix(5))
+        recentTransactions
     }
 
     private var recentActivitySection: some View {

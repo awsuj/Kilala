@@ -19,6 +19,7 @@ struct BusinessTransactionHistoryView: View {
     var showBrandLogo: Bool = false
 
     @State private var transactions: [TransactionHistoryItem] = []
+    @State private var groupedTransactions: [TransactionDateGroup] = []
     @State private var searchText: String = ""
     @State private var amountDisplayMode: TransactionAmountDisplayMode = .discountGiven
     @State private var filterStartDate: Date? = nil
@@ -27,6 +28,12 @@ struct BusinessTransactionHistoryView: View {
     @State private var selectedTransaction: TransactionHistoryItem? = nil
     @State private var isLoading: Bool = false
     @State private var errorMessage: String? = nil
+
+    private var dateFilterKey: String {
+        let startKey = filterStartDate.map { String(Int($0.timeIntervalSince1970)) } ?? "nil"
+        let endKey = filterEndDate.map { String(Int($0.timeIntervalSince1970)) } ?? "nil"
+        return "\(startKey)-\(endKey)"
+    }
 
     private var hasActiveDateFilter: Bool {
         filterStartDate != nil && filterEndDate != nil
@@ -37,7 +44,7 @@ struct BusinessTransactionHistoryView: View {
         return TransactionDateFormatting.formatRange(start: start, end: end)
     }
 
-    private var filteredTransactions: [TransactionHistoryItem] {
+    private func recomputeGroupedTransactions() {
         var result = transactions
 
         if let start = filterStartDate, let end = filterEndDate {
@@ -55,16 +62,15 @@ struct BusinessTransactionHistoryView: View {
         }
 
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return result }
-        return result.filter { item in
-            item.cardholderName.localizedCaseInsensitiveContains(query) ||
-            (item.lguIdNumber?.localizedCaseInsensitiveContains(query) ?? false) ||
-            item.formattedPrivilegeType.localizedCaseInsensitiveContains(query)
+        if !query.isEmpty {
+            result = result.filter { item in
+                item.cardholderName.localizedCaseInsensitiveContains(query) ||
+                (item.lguIdNumber?.localizedCaseInsensitiveContains(query) ?? false) ||
+                item.formattedPrivilegeType.localizedCaseInsensitiveContains(query)
+            }
         }
-    }
 
-    private var groupedTransactions: [TransactionDateGroup] {
-        TransactionDateFormatting.groupByDate(filteredTransactions)
+        groupedTransactions = TransactionDateFormatting.groupByDate(result)
     }
 
     var body: some View {
@@ -105,7 +111,7 @@ struct BusinessTransactionHistoryView: View {
                         if isLoading && transactions.isEmpty {
                             loadingCard
                                 .padding(.top, 8)
-                        } else if filteredTransactions.isEmpty {
+                        } else if groupedTransactions.isEmpty {
                             emptyStateCard
                                 .padding(.top, 8)
                         } else {
@@ -117,7 +123,7 @@ struct BusinessTransactionHistoryView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .refreshable {
-                    await loadTransactions()
+                    await loadTransactions(forceRefresh: true)
                 }
             }
         }
@@ -125,8 +131,16 @@ struct BusinessTransactionHistoryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(showBrandLogo ? .hidden : .visible, for: .navigationBar)
         .toolbarBackground(Color.kilalaPaper, for: .navigationBar)
-        .task {
-            await loadTransactions()
+        .task(id: dateFilterKey) {
+            await loadTransactions(forceRefresh: false)
+        }
+        .task(id: searchText) {
+            let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+            }
+            recomputeGroupedTransactions()
         }
         .sheet(isPresented: $isShowingDatePicker) {
             TransactionDateRangeSheet(
@@ -137,17 +151,11 @@ struct BusinessTransactionHistoryView: View {
                         filterStartDate = nil
                         filterEndDate = nil
                     }
-                    Task {
-                        await loadTransactions()
-                    }
                 },
                 onApply: { start, end in
                     withAnimation(.easeInOut(duration: 0.2)) {
                         filterStartDate = start
                         filterEndDate = end
-                    }
-                    Task {
-                        await loadTransactions()
                     }
                 }
             )
@@ -293,9 +301,6 @@ struct BusinessTransactionHistoryView: View {
                         filterStartDate = nil
                         filterEndDate = nil
                     }
-                    Task {
-                        await loadTransactions()
-                    }
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .bold))
@@ -408,9 +413,6 @@ struct BusinessTransactionHistoryView: View {
                             filterStartDate = nil
                             filterEndDate = nil
                         }
-                        Task {
-                            await loadTransactions()
-                        }
                     }
                     .font(.kilala(.footnote, weight: .bold))
                     .foregroundColor(.kilalaGreen)
@@ -444,7 +446,7 @@ struct BusinessTransactionHistoryView: View {
 
             Button("Retry") {
                 Task {
-                    await loadTransactions()
+                    await loadTransactions(forceRefresh: true)
                 }
             }
             .font(.kilala(.footnote, weight: .bold))
@@ -465,15 +467,17 @@ struct BusinessTransactionHistoryView: View {
 
     // MARK: - Data Loading
 
-    private func loadTransactions() async {
+    private func loadTransactions(forceRefresh: Bool = false) async {
         isLoading = true
         errorMessage = nil
 
         do {
             transactions = try await APIService.shared.fetchBusinessTransactions(
                 startDate: filterStartDate,
-                endDate: filterEndDate
+                endDate: filterEndDate,
+                forceRefresh: forceRefresh
             )
+            recomputeGroupedTransactions()
             isLoading = false
         } catch is CancellationError {
             // Task cancelled
@@ -504,8 +508,8 @@ struct ChronologicalTransactionList: View {
         LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
             ForEach(groups) { group in
                 Section {
-                    VStack(spacing: 0) {
-                        ForEach(Array(group.items.enumerated()), id: \.element.id) { itemIndex, item in
+                    LazyVStack(spacing: 0) {
+                        ForEach(group.items) { item in
                             Button {
                                 onSelect(item)
                             } label: {
@@ -519,7 +523,7 @@ struct ChronologicalTransactionList: View {
                             }
                             .buttonStyle(.plain)
 
-                            if itemIndex < group.items.count - 1 {
+                            if item.id != group.items.last?.id {
                                 Rectangle()
                                     .fill(Color.kilalaMintBorder)
                                     .frame(height: 1)
@@ -1079,6 +1083,56 @@ enum TransactionDateFormatting {
         return formatter
     }()
 
+    private static let rangeWithYearFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MMM d, yyyy"
+        return formatter
+    }()
+
+    private static let rangeWithoutYearFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MMM d"
+        return formatter
+    }()
+
+    private static let timeOnlyFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "h:mm a"
+        return formatter
+    }()
+
+    private static let sectionHeaderFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MMM d, yyyy"
+        return formatter
+    }()
+
+    private static let dateAndTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MMM d, yyyy · h:mm a"
+        return formatter
+    }()
+
+    private static let compactFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MMM d, h:mm a"
+        return formatter
+    }()
+
+    private static let shortFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
+    private static let fullFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .long
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
     static func parse(_ isoString: String) -> Date? {
         isoFractional.date(from: isoString) ?? isoStandard.date(from: isoString)
     }
@@ -1093,8 +1147,7 @@ enum TransactionDateFormatting {
         let endYear = calendar.component(.year, from: orderedEnd)
         let includeYear = startYear != currentYear || endYear != currentYear
 
-        let formatter = DateFormatter()
-        formatter.dateFormat = includeYear ? "MMM d, yyyy" : "MMM d"
+        let formatter = includeYear ? rangeWithYearFormatter : rangeWithoutYearFormatter
 
         if calendar.isDate(orderedStart, inSameDayAs: orderedEnd) {
             return formatter.string(from: orderedStart)
@@ -1104,12 +1157,13 @@ enum TransactionDateFormatting {
 
     static func formatTimeOnly(_ isoString: String) -> String {
         guard let date = parse(isoString) else { return isoString }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "h:mm a"
-        return formatter.string(from: date)
+        return timeOnlyFormatter.string(from: date)
     }
 
     static func sectionHeaderTitle(for dayStart: Date, calendar: Calendar = .current) -> String {
+        if calendar == .current {
+            return sectionHeaderFormatter.string(from: dayStart)
+        }
         let formatter = DateFormatter()
         formatter.calendar = calendar
         formatter.dateFormat = "MMM d, yyyy"
@@ -1144,31 +1198,21 @@ enum TransactionDateFormatting {
 
     static func formatDateAndTime(_ isoString: String) -> String {
         guard let date = parse(isoString) else { return isoString }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMM d, yyyy · h:mm a"
-        return formatter.string(from: date)
+        return dateAndTimeFormatter.string(from: date)
     }
 
     static func formatCompact(_ isoString: String) -> String {
         guard let date = parse(isoString) else { return isoString }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMM d, h:mm a"
-        return formatter.string(from: date)
+        return compactFormatter.string(from: date)
     }
 
     static func formatShort(_ isoString: String) -> String {
         guard let date = parse(isoString) else { return isoString }
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
+        return shortFormatter.string(from: date)
     }
 
     static func formatFull(_ isoString: String) -> String {
         guard let date = parse(isoString) else { return isoString }
-        let formatter = DateFormatter()
-        formatter.dateStyle = .long
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
+        return fullFormatter.string(from: date)
     }
 }

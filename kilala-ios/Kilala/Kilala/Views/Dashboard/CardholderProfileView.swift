@@ -53,10 +53,25 @@ struct CardholderProfileView: View {
     @State private var showPasswordSuccessAlert: Bool = false
     @State private var showErrorAlert: Bool = false
     @State private var errorMessage: String = ""
+    @State private var decodedAvatarImage: UIImage? = nil
 
     private static let avatarSize: CGFloat = 104
     private static let avatarHalfHeight: CGFloat = 52
     private static let emptyEmergencyContactText = "No emergency contact set"
+
+    private static let displayDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "MMM d, yyyy"
+        return formatter
+    }()
+
+    private static let shortISODateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
 
     // MARK: - Computed Properties
 
@@ -248,7 +263,7 @@ struct CardholderProfileView: View {
             .scrollDismissesKeyboard(.interactively)
             .refreshable {
                 if !isEditing {
-                    await loadCurrentProfile()
+                    await loadCurrentProfile(forceRefresh: true)
                 }
             }
         }
@@ -257,8 +272,11 @@ struct CardholderProfileView: View {
         .toolbar(.hidden, for: .navigationBar)
         .task {
             if !isShowingEmailOTP {
-                await loadCurrentProfile()
+                await loadCurrentProfile(forceRefresh: false)
             }
+        }
+        .task(id: photoURL) {
+            decodedAvatarImage = Self.decodeBase64Image(from: photoURL)
         }
         .navigationDestination(isPresented: $isShowingEmailOTP) {
             OTPVerificationView(
@@ -360,7 +378,7 @@ struct CardholderProfileView: View {
 
     private var profileAvatarView: some View {
         ZStack {
-            if let base64Image = decodeBase64Image(from: photoURL) {
+            if let base64Image = decodedAvatarImage {
                 Image(uiImage: base64Image)
                     .resizable()
                     .scaledToFill()
@@ -851,7 +869,7 @@ struct CardholderProfileView: View {
         return url
     }
 
-    private func decodeBase64Image(from raw: String) -> UIImage? {
+    private static func decodeBase64Image(from raw: String) -> UIImage? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.lowercased().hasPrefix("data:image"),
               let commaIndex = trimmed.firstIndex(of: ",") else {
@@ -868,21 +886,13 @@ struct CardholderProfileView: View {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return emptyFallback }
 
-        let displayFormatter = DateFormatter()
-        displayFormatter.locale = Locale(identifier: "en_US_POSIX")
-        displayFormatter.dateFormat = "MMM d, yyyy"
-
         if let isoDate = TransactionDateFormatting.parse(trimmed) {
-            return displayFormatter.string(from: isoDate)
+            return Self.displayDateFormatter.string(from: isoDate)
         }
 
-        let shortISOFormatter = DateFormatter()
-        shortISOFormatter.locale = Locale(identifier: "en_US_POSIX")
-        shortISOFormatter.dateFormat = "yyyy-MM-dd"
-
         let datePrefix = String(trimmed.prefix(10))
-        if let parsedShort = shortISOFormatter.date(from: datePrefix) {
-            return displayFormatter.string(from: parsedShort)
+        if let parsedShort = Self.shortISODateFormatter.date(from: datePrefix) {
+            return Self.displayDateFormatter.string(from: parsedShort)
         }
 
         return trimmed
@@ -938,12 +948,15 @@ struct CardholderProfileView: View {
         }
     }
 
-    private func loadCurrentProfile() async {
+    private func loadCurrentProfile(forceRefresh: Bool = false) async {
         isLoadingProfile = true
         defer { isLoadingProfile = false }
 
         do {
-            let fetched = try await APIService.shared.getCardholderProfile(token: activeToken)
+            let fetched = try await APIService.shared.getCardholderProfile(
+                token: activeToken,
+                forceRefresh: forceRefresh
+            )
             applyProfile(fetched)
             onProfileUpdated?(fetched)
         } catch is CancellationError {

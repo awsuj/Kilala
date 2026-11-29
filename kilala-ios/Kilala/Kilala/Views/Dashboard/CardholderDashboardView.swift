@@ -115,7 +115,10 @@ struct CardholderDashboardView: View {
         errorMessage = nil
 
         do {
-            let fetchedProfile = try await APIService.shared.getCardholderProfile(token: activeToken)
+            let fetchedProfile = try await APIService.shared.getCardholderProfile(
+                token: activeToken,
+                forceRefresh: force
+            )
             profile = fetchedProfile
             isLoading = false
         } catch is CancellationError {
@@ -187,8 +190,9 @@ struct CardholderHomeView: View {
     let onRetry: () -> Void
     var onLogout: (() -> Void)? = nil
 
-    private let context = CIContext()
-    private let filter = CIFilter.qrCodeGenerator()
+    private static let ciContext = CIContext()
+    @State private var cachedQRImage: UIImage? = nil
+    @State private var cachedQRToken: String = ""
 
     var body: some View {
         NavigationStack {
@@ -235,6 +239,17 @@ struct CardholderHomeView: View {
             .navigationTitle("My Kilala ID")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
+            .task(id: profile?.qrSecretToken) {
+                guard let token = profile?.qrSecretToken, !token.isEmpty else {
+                    cachedQRImage = nil
+                    cachedQRToken = ""
+                    return
+                }
+                if cachedQRToken != token || cachedQRImage == nil {
+                    cachedQRToken = token
+                    cachedQRImage = Self.generateQRCode(from: token)
+                }
+            }
         }
     }
 
@@ -299,7 +314,7 @@ struct CardholderHomeView: View {
 
             // Interactive Privacy-Blurred QR Code Centerpiece
             ZStack {
-                Image(uiImage: generateQRCode(from: profile.qrSecretToken))
+                Image(uiImage: cachedQRImage ?? Self.generateQRCode(from: profile.qrSecretToken))
                     .interpolation(.none)
                     .resizable()
                     .scaledToFit()
@@ -538,11 +553,12 @@ struct CardholderHomeView: View {
         }
     }
 
-    func generateQRCode(from string: String) -> UIImage {
+    static func generateQRCode(from string: String) -> UIImage {
+        let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(string.utf8)
         if let outputImage = filter.outputImage {
             let scaledImage = outputImage.samplingNearest().transformed(by: CGAffineTransform(scaleX: 10, y: 10))
-            if let cgImage = context.createCGImage(scaledImage, from: scaledImage.extent) {
+            if let cgImage = ciContext.createCGImage(scaledImage, from: scaledImage.extent) {
                 return UIImage(cgImage: cgImage)
             }
         }
