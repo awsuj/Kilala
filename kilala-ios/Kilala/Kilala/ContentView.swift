@@ -11,8 +11,8 @@ import SwiftUI
 struct ContentView: View {
     @ObservedObject var sessionManager: SessionManager
 
-    init(sessionManager: SessionManager = .shared) {
-        self.sessionManager = sessionManager
+    init(sessionManager: SessionManager? = nil) {
+        self.sessionManager = sessionManager ?? .shared
     }
 
     var body: some View {
