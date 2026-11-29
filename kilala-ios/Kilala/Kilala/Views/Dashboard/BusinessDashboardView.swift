@@ -150,7 +150,7 @@ struct BusinessDashboardView: View {
                 token: activeToken,
                 onLogout: onLogout,
                 isEmbeddedInDrawer: true,
-                isScannerVisible: isScannerPresented,
+                isScannerVisible: true,
                 onClose: {
                     isScannerPresented = false
                 }
