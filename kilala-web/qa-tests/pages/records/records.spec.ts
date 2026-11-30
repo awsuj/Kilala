@@ -172,20 +172,19 @@ test.describe("LGU records page", () => {
 
     await search.fill(cardholder.first_name.toLocaleLowerCase());
     await expect(recordRow(page, cardholder.lgu_id_number)).toBeVisible();
-    await expect(page).toHaveURL(new RegExp(`q=${cardholder.first_name}`, "i"));
+    await expect(page).toHaveURL(
+      (url) => url.searchParams.get("q") === cardholder.first_name.toLocaleLowerCase(),
+    );
 
     await search.fill(cardholder.lgu_id_number.replace(/-/g, ""));
     await expect(recordRow(page, cardholder.lgu_id_number)).toBeVisible();
     await expect(page).toHaveURL(
-      new RegExp(`q=${cardholder.lgu_id_number.replace(/-/g, "")}`),
+      (url) => url.searchParams.get("q") === cardholder.lgu_id_number.replace(/-/g, ""),
     );
 
-    await page.getByLabel("Filter by type").selectOption(
-      cardholder.privilege_type === "SENIOR_CITIZEN" ? "Senior" : "PWD",
-    );
-    await expect(page).toHaveURL(
-      new RegExp(`type=${cardholder.privilege_type === "SENIOR_CITIZEN" ? "Senior" : "PWD"}`),
-    );
+    const typeFilter = cardholder.privilege_type === "SENIOR_CITIZEN" ? "Senior" : "PWD";
+    await page.getByLabel("Filter by type").selectOption(typeFilter);
+    await expect(page).toHaveURL((url) => url.searchParams.get("type") === typeFilter);
     await expect(recordRow(page, cardholder.lgu_id_number)).toBeVisible();
 
     const nameHeader = page.getByRole("columnheader", { name: "Name" });
@@ -261,9 +260,24 @@ test.describe("LGU records page", () => {
     if (cardholders.length === 0) return;
 
     await page.goto("/dashboard/records");
+    const visibleRows = page.getByRole("table").getByRole("row");
+    test.skip(
+      (await visibleRows.count()) < 2,
+      "A visible cardholder is needed for duplicate validation.",
+    );
+    if ((await visibleRows.count()) < 2) return;
+
+    const existingCardNumber = await visibleRows.nth(1).getByRole("cell").first().innerText();
     await page.getByRole("button", { name: "+ Add Record" }).click();
     const dialog = page.getByRole("dialog");
-    await dialog.getByLabel("Card number*").fill(cardholders[0].lgu_id_number);
+    await dialog.getByLabel("First name*").fill("Duplicate");
+    await dialog.getByLabel("Last name*").fill("Cardholder");
+    await dialog.getByLabel("Birthday*").fill("1950-01-01");
+    await dialog.getByLabel("Sex*").selectOption("Male");
+    await dialog.getByLabel("Address*").fill("123 QA St, Makati");
+    await dialog.getByLabel("Card number*").fill(existingCardNumber);
+    await dialog.getByLabel("Issuing date*").fill("2025-01-01");
+    await dialog.getByText("Senior Citizen", { exact: true }).click();
     await dialog.getByRole("button", { name: "Add record" }).click();
     await expect(dialog.getByText("This card number already exists.")).toBeVisible();
     await expect(dialog).toBeVisible();

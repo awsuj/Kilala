@@ -114,7 +114,6 @@ test.describe("Add Record — cardholder photo", () => {
     await dialog.getByRole("button", { name: "Add record" }).click();
     await expect(dialog).not.toBeVisible();
 
-    // Open the new record's details and confirm the photo renders.
     await page.getByText(card).click();
     await expect(
       page.getByRole("dialog").locator('img[src*="/api/photos/"]'),

@@ -157,7 +157,7 @@ export default function AddRecordDialog({
     if (!form.sex) e.sex = "Select sex.";
     if (!form.address.trim()) e.address = "Address is required.";
 
-    const card = form.cardNumber.trim().toLowerCase();
+    const card = squashId(form.cardNumber.trim());
     if (!card) e.cardNumber = "Card number is required.";
     else if (existingIds.some((id) => squashId(id) === card))
       e.cardNumber = "This card number already exists.";

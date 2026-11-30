@@ -26,11 +26,12 @@ test.describe("LGU Add Business — POST /api/lgu/businesses", () => {
     request,
   }) => {
     const token = await login(request, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const permit = uniquePermit();
     const res = await request.post(`${API_BASE_URL}/api/lgu/businesses`, {
       headers: { Authorization: `Bearer ${token}` },
       data: {
         business_name: "QA Mart",
-        business_permit_no: uniquePermit(),
+        business_permit_no: permit,
         tin_number: "000-1-2-3",
       },
     });
@@ -122,6 +123,7 @@ test.describe("LGU Add Business — POST /api/lgu/businesses", () => {
   }) => {
     const token = await login(request, ADMIN_EMAIL, ADMIN_PASSWORD);
     const base = `${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    const permits = [`AA.${base}`, `AA-${base}`];
     const mk = (permit: string) =>
       request.post(`${API_BASE_URL}/api/lgu/businesses`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -131,10 +133,9 @@ test.describe("LGU Add Business — POST /api/lgu/businesses", () => {
           tin_number: "000-1-2-3",
         },
       });
-    // `AA.<base>` and `AA-<base>` are distinct permits that slug to the same
-    // string — they must both be accepted, not rejected as a false duplicate.
-    expect((await mk(`AA.${base}`)).status()).toBe(201);
-    expect((await mk(`AA-${base}`)).status()).toBe(201);
+    // `AA.<base>` and `AA-<base>` are distinct permits that slug-collide.
+    expect((await mk(permits[0])).status()).toBe(201);
+    expect((await mk(permits[1])).status()).toBe(201);
   });
 
   test("GET /api/lgu/businesses includes is_active for each row", async ({

@@ -2849,6 +2849,137 @@ app.get(
   }
 );
 
+// Test-only cleanup for data created by the Playwright QA suite.
+if (process.env.NODE_ENV !== 'production') {
+  app.post(
+    '/api/testing/cleanup-qa-data',
+    authenticateToken,
+    requireRole(['LGU_ADMIN', 'SUPERADMIN']),
+    async (req: AuthRequest, res: Response) => {
+      const body = req.body ?? {};
+      const cardholderNumbers = body.cardholderNumbers;
+      const businessPermitNumbers = body.businessPermitNumbers;
+      const cleanupStale = body.cleanupStale;
+      const cleanupAll = body.cleanupAll;
+
+      const validCardholderNumber = (value: unknown): value is string =>
+        typeof value === 'string' &&
+        /^MKT-QA-(?:PHOTO|NOPHOTO)-\d+$/.test(value);
+      const validBusinessPermitNumber = (value: unknown): value is string =>
+        typeof value === 'string' &&
+        /^(?:QA-BP-|AA[.-])\d+-\d+$/.test(value);
+
+      if (
+        (cardholderNumbers !== undefined &&
+          (!Array.isArray(cardholderNumbers) ||
+            !cardholderNumbers.every(validCardholderNumber))) ||
+        (businessPermitNumbers !== undefined &&
+          (!Array.isArray(businessPermitNumbers) ||
+            !businessPermitNumbers.every(validBusinessPermitNumber))) ||
+        (cleanupStale !== undefined && typeof cleanupStale !== 'boolean') ||
+        (cleanupAll !== undefined && typeof cleanupAll !== 'boolean') ||
+        (cleanupStale === true && cleanupAll === true)
+      ) {
+        return res.status(400).json({ error: 'Invalid QA cleanup selection' });
+      }
+
+      const cardNumbers: string[] = cardholderNumbers ?? [];
+      const permitNumbers: string[] = businessPermitNumbers ?? [];
+      const staleOnly = cleanupStale === true;
+      const allQaData = cleanupAll === true;
+      if (
+        cardNumbers.length > 100 ||
+        permitNumbers.length > 100 ||
+        (!staleOnly &&
+          !allQaData &&
+          cardNumbers.length === 0 &&
+          permitNumbers.length === 0)
+      ) {
+        return res.status(400).json({ error: 'Invalid QA cleanup selection' });
+      }
+
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const deletedCardholders = await client.query(
+          `DELETE FROM cardholder_profiles
+           WHERE user_id IS NULL
+             AND (
+               lgu_id_number LIKE 'MKT-QA-PHOTO-%'
+               OR lgu_id_number LIKE 'MKT-QA-NOPHOTO-%'
+             )
+             AND (
+               lgu_id_number = ANY($1::text[])
+               OR $3::boolean
+               OR ($2::boolean AND created_at < NOW() - INTERVAL '30 minutes')
+             )
+           RETURNING id`,
+          [cardNumbers, staleOnly, allQaData],
+        );
+
+        const deletedBusinesses = await client.query(
+          `DELETE FROM business_profiles bp
+           WHERE (
+             bp.business_permit_no = ANY($1::text[])
+             OR $3::boolean
+             OR ($2::boolean AND bp.created_at < NOW() - INTERVAL '30 minutes')
+           )
+             AND (
+               bp.business_permit_no LIKE 'QA-BP-%'
+               OR (
+                 bp.business_name = 'QA Collide'
+                 AND (
+                   bp.business_permit_no LIKE 'AA.%'
+                   OR bp.business_permit_no LIKE 'AA-%'
+                 )
+               )
+             )
+             AND (
+               bp.user_id IS NULL
+               OR EXISTS (
+                 SELECT 1 FROM users u
+                 WHERE u.id = bp.user_id
+                   AND u.role = 'BUSINESS'
+                   AND u.is_active = FALSE
+               )
+             )
+           RETURNING bp.user_id`,
+          [permitNumbers, staleOnly, allQaData],
+        );
+
+        const placeholderUserIds = deletedBusinesses.rows
+          .map((row: { user_id: string | null }) => row.user_id)
+          .filter((id: string | null): id is string => id !== null);
+        let deletedPlaceholderUsers = 0;
+        if (placeholderUserIds.length > 0) {
+          const users = await client.query(
+            `DELETE FROM users
+             WHERE id = ANY($1::uuid[])
+               AND role = 'BUSINESS'
+               AND is_active = FALSE
+             RETURNING id`,
+            [placeholderUserIds],
+          );
+          deletedPlaceholderUsers = users.rowCount ?? 0;
+        }
+
+        await client.query('COMMIT');
+        return res.status(200).json({
+          deletedCardholders: deletedCardholders.rowCount ?? 0,
+          deletedBusinesses: deletedBusinesses.rowCount ?? 0,
+          deletedPlaceholderUsers,
+        });
+      } catch (error) {
+        await client.query('ROLLBACK');
+        console.error('QA data cleanup error:', error);
+        return res.status(500).json({ error: 'Could not clean up QA data' });
+      } finally {
+        client.release();
+      }
+    },
+  );
+}
+
 // ============================================================================
 // SERVER INITIALIZATION
 // ============================================================================
