@@ -512,7 +512,6 @@ struct OTPVerificationView: View {
                         let verifiedEmail = updatedProfile.email ?? email
                         onProfileVerified?(updatedProfile)
                         onVerified(verifiedEmail)
-                        dismiss()
                     }
 
                 case .businessEmailChange(let token, let onVerified):
