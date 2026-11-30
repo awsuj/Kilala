@@ -104,6 +104,11 @@ struct BusinessSignupView: View {
         passwordsMatch
     }
 
+    private var resolvedOTPEmail: String {
+        let candidate = otpEmail.isEmpty ? email : otpEmail
+        return candidate.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
     var body: some View {
         ZStack {
             Color.kilalaPaper
@@ -130,14 +135,17 @@ struct BusinessSignupView: View {
         }
         .navigationDestination(isPresented: $navigateToOTP) {
             OTPVerificationView(
-                email: otpEmail,
-                isEmailVerified: $isEmailVerified
+                businessSignupEmail: resolvedOTPEmail,
+                onVerify: { otp in
+                    try await verifyOTPAndCompleteBusinessClaim(otp: otp)
+                },
+                onResend: {
+                    try await APIService.shared.resendBusinessSignupOTP(
+                        email: resolvedOTPEmail,
+                        businessId: verifiedBusiness?.businessId
+                    )
+                }
             )
-        }
-        .onChange(of: isEmailVerified) { _, verified in
-            if verified && !isClaimingAccount {
-                startBusinessClaim()
-            }
         }
     }
 
@@ -828,12 +836,17 @@ struct BusinessSignupView: View {
         isEmailVerified = false
     }
 
+    private static func isValidEmail(_ value: String) -> Bool {
+        let pattern = #"^[A-Z0-9a-z._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$"#
+        return NSPredicate(format: "SELF MATCHES %@", pattern).evaluate(with: value)
+    }
+
     private func handleContinueToVerification() {
         accountError = nil
         focusedField = nil
 
-        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedEmail.isEmpty, trimmedEmail.contains("@"), trimmedEmail.contains(".") else {
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard Self.isValidEmail(trimmedEmail) else {
             accountError = "Please enter a valid email address."
             return
         }
@@ -858,7 +871,10 @@ struct BusinessSignupView: View {
 
         Task {
             do {
-                try await APIService.shared.requestRegistrationOTP(email: trimmedEmail)
+                try await APIService.shared.requestBusinessSignupOTP(
+                    email: trimmedEmail,
+                    businessId: verifiedBusiness?.businessId
+                )
                 await MainActor.run {
                     self.otpEmail = trimmedEmail
                     self.isEmailVerified = false
@@ -871,6 +887,38 @@ struct BusinessSignupView: View {
                     self.isSendingOTP = false
                 }
             }
+        }
+    }
+
+    private func verifyOTPAndCompleteBusinessClaim(otp: String) async throws {
+        guard let matched = verifiedBusiness else {
+            throw APIError.badRequest("Business verification session expired. Please verify your business again.")
+        }
+
+        let trimmedBranch = branchName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let response = try await APIService.shared.verifyBusinessSignupOTP(
+            businessId: matched.businessId,
+            email: resolvedOTPEmail,
+            otp: otp,
+            password: password,
+            branchName: trimmedBranch.isEmpty ? nil : trimmedBranch,
+            category: selectedCategory,
+            businessPermitNo: businessPermitNo.trimmingCharacters(in: .whitespacesAndNewlines),
+            address: address.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+
+        let loginResponse = LoginResponse(
+            message: response.message,
+            token: response.token,
+            user: response.user
+        )
+
+        await MainActor.run {
+            SessionManager.shared.saveSession(
+                loginResponse,
+                businessProfile: response.businessProfile
+            )
+            onRegistrationSuccess(loginResponse)
         }
     }
 

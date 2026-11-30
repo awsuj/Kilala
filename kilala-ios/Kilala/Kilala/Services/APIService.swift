@@ -55,8 +55,19 @@ enum APIError: LocalizedError {
     }
 }
 
-private struct BackendErrorBody: Codable {
-    let error: String
+private struct BackendErrorBody: Decodable {
+    let error: String?
+    let message: String?
+
+    var resolvedMessage: String? {
+        if let error, !error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return error
+        }
+        if let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return message
+        }
+        return nil
+    }
 }
 
 class APIService {
@@ -78,6 +89,44 @@ class APIService {
     var currentCardholderProfile: CardholderProfile?
     
     private init() {} // Prevent multiple instances
+
+    private func decodeBackendError(
+        from data: Data,
+        statusCode: Int,
+        endpoint: String,
+        fallback: String
+    ) -> String {
+        #if DEBUG
+        let rawBody = String(data: data, encoding: .utf8) ?? "<non-UTF8 \(data.count) bytes>"
+        print("[APIService] \(endpoint) failed with HTTP \(statusCode): \(rawBody)")
+        #endif
+
+        if let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data),
+           let resolved = backendError.resolvedMessage {
+            return resolved
+        }
+        return fallback
+    }
+
+    private func handleSessionUnauthorizedIfNeeded(statusCode: Int, data: Data) {
+        let isUnauthorized: Bool
+        if statusCode == 401 {
+            isUnauthorized = true
+        } else if statusCode == 403 {
+            let backendError = (try? JSONDecoder().decode(BackendErrorBody.self, from: data))?.resolvedMessage?.lowercased() ?? ""
+            isUnauthorized = backendError.contains("invalid or expired token")
+                || backendError.contains("expired token")
+                || backendError.contains("invalid token")
+        } else {
+            isUnauthorized = false
+        }
+
+        if isUnauthorized {
+            Task { @MainActor in
+                SessionManager.shared.handleUnauthorized()
+            }
+        }
+    }
     
     func login(email: String, password: String) async throws -> LoginResponse {
         guard let url = URL(string: "\(baseURL)/auth/login") else {
@@ -127,8 +176,11 @@ class APIService {
         
         let (data, response) = try await URLSession.shared.data(for: request)
         
-        guard let httpResponse = response as? HTTPURLResponse,
-              (200...299).contains(httpResponse.statusCode) else {
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        guard (200...299).contains(httpResponse.statusCode) else {
+            handleSessionUnauthorizedIfNeeded(statusCode: httpResponse.statusCode, data: data)
             throw URLError(.badServerResponse)
         }
         
@@ -138,6 +190,9 @@ class APIService {
         self.currentCardholderProfile = profile
         if let profileEmail = profile.email, !profileEmail.isEmpty {
             self.currentUserEmail = profileEmail
+        }
+        Task { @MainActor in
+            SessionManager.shared.updateCachedCardholderProfile(profile)
         }
         return profile
     }
@@ -172,6 +227,7 @@ class APIService {
         }
         
         guard (200...299).contains(httpResponse.statusCode) else {
+            handleSessionUnauthorizedIfNeeded(statusCode: httpResponse.statusCode, data: data)
             throw URLError(.badServerResponse)
         }
         
@@ -336,23 +392,35 @@ class APIService {
         }
         
         if httpResponse.statusCode == 400 || httpResponse.statusCode == 404 {
-            let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
             throw APIError.badRequest(
-                backendError?.error ?? "Unable to claim business account. Please check your details."
+                decodeBackendError(
+                    from: data,
+                    statusCode: httpResponse.statusCode,
+                    endpoint: "POST /auth/claim-business",
+                    fallback: "Unable to claim business account. Please check your details."
+                )
             )
         }
         
         if httpResponse.statusCode == 403 || httpResponse.statusCode == 409 {
-            let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
             throw APIError.conflict(
-                backendError?.error ?? "This business account cannot be claimed."
+                decodeBackendError(
+                    from: data,
+                    statusCode: httpResponse.statusCode,
+                    endpoint: "POST /auth/claim-business",
+                    fallback: "This business account cannot be claimed."
+                )
             )
         }
         
         guard (200...299).contains(httpResponse.statusCode) else {
-            let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
             throw APIError.serverError(
-                backendError?.error ?? "Unable to complete business account creation. Please try again."
+                decodeBackendError(
+                    from: data,
+                    statusCode: httpResponse.statusCode,
+                    endpoint: "POST /auth/claim-business",
+                    fallback: "Unable to complete business account creation. Please try again."
+                )
             )
         }
         
@@ -363,6 +431,234 @@ class APIService {
         self.currentUserEmail = registrationResponse.user.email
         self.currentBusinessProfile = registrationResponse.businessProfile
         return registrationResponse
+    }
+
+    func requestBusinessSignupOTP(
+        email: String,
+        businessId: UUID? = nil
+    ) async throws {
+        try await sendBusinessSignupOTP(
+            endpoint: "/auth/business/send-otp",
+            email: email,
+            businessId: businessId
+        )
+    }
+
+    func resendBusinessSignupOTP(
+        email: String,
+        businessId: UUID? = nil
+    ) async throws {
+        try await sendBusinessSignupOTP(
+            endpoint: "/auth/business/resend-otp",
+            email: email,
+            businessId: businessId
+        )
+    }
+
+    private func isMissingRoute404(statusCode: Int, data: Data) -> Bool {
+        guard statusCode == 404 else { return false }
+        let decoded = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
+        return decoded?.resolvedMessage == nil
+    }
+
+    private func sendBusinessSignupOTP(
+        endpoint: String,
+        email: String,
+        businessId: UUID?
+    ) async throws {
+        guard let url = URL(string: "\(baseURL)\(endpoint)") else {
+            throw URLError(.badURL)
+        }
+
+        let normalizedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        var body: [String: String] = [
+            "email": normalizedEmail
+        ]
+        if let businessId {
+            body["business_id"] = businessId.uuidString
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+
+        if isMissingRoute404(statusCode: httpResponse.statusCode, data: data) {
+            #if DEBUG
+            print("[APIService] POST \(endpoint) returned 404 (route not available on server); falling back to POST /auth/request-otp")
+            #endif
+            try await requestRegistrationOTP(email: normalizedEmail)
+            return
+        }
+
+        if httpResponse.statusCode == 400 {
+            throw APIError.badRequest(
+                decodeBackendError(
+                    from: data,
+                    statusCode: httpResponse.statusCode,
+                    endpoint: "POST \(endpoint)",
+                    fallback: "Please enter a valid email address."
+                )
+            )
+        }
+
+        if httpResponse.statusCode == 404 {
+            throw APIError.badRequest(
+                decodeBackendError(
+                    from: data,
+                    statusCode: httpResponse.statusCode,
+                    endpoint: "POST \(endpoint)",
+                    fallback: "No matching accredited business record found."
+                )
+            )
+        }
+
+        if httpResponse.statusCode == 403 || httpResponse.statusCode == 409 {
+            throw APIError.conflict(
+                decodeBackendError(
+                    from: data,
+                    statusCode: httpResponse.statusCode,
+                    endpoint: "POST \(endpoint)",
+                    fallback: "This email or business record cannot be used."
+                )
+            )
+        }
+
+        guard (200...299).contains(httpResponse.statusCode) else {
+            throw APIError.serverError(
+                decodeBackendError(
+                    from: data,
+                    statusCode: httpResponse.statusCode,
+                    endpoint: "POST \(endpoint)",
+                    fallback: "Failed to send verification code. Please try again."
+                )
+            )
+        }
+    }
+
+    func verifyBusinessSignupOTP(
+        businessId: UUID,
+        email: String,
+        otp: String,
+        password: String,
+        branchName: String?,
+        category: String,
+        businessPermitNo: String,
+        address: String
+    ) async throws -> BusinessRegistrationResponse {
+        guard let url = URL(string: "\(baseURL)/auth/business/verify-otp") else {
+            throw URLError(.badURL)
+        }
+
+        let normalizedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmedOTP = otp.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        var body: [String: Any] = [
+            "business_id": businessId.uuidString,
+            "email": normalizedEmail,
+            "otp": trimmedOTP,
+            "password": password,
+            "category": category,
+            "business_permit_no": businessPermitNo,
+            "address": address
+        ]
+        if let branchName {
+            body["branch_name"] = branchName
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+
+        if isMissingRoute404(statusCode: httpResponse.statusCode, data: data) {
+            #if DEBUG
+            print("[APIService] POST /auth/business/verify-otp returned 404 (route not available on server); falling back to POST /auth/verify-otp + POST /auth/claim-business")
+            #endif
+            try await verifyOTP(email: normalizedEmail, otp: trimmedOTP)
+            return try await claimBusiness(
+                businessId: businessId,
+                email: normalizedEmail,
+                password: password,
+                branchName: branchName,
+                category: category,
+                businessPermitNo: businessPermitNo,
+                address: address
+            )
+        }
+
+        if httpResponse.statusCode == 400 {
+            throw APIError.badRequest(
+                decodeBackendError(
+                    from: data,
+                    statusCode: httpResponse.statusCode,
+                    endpoint: "POST /auth/business/verify-otp",
+                    fallback: "Invalid or expired verification code."
+                )
+            )
+        }
+
+        if httpResponse.statusCode == 404 {
+            throw APIError.badRequest(
+                decodeBackendError(
+                    from: data,
+                    statusCode: httpResponse.statusCode,
+                    endpoint: "POST /auth/business/verify-otp",
+                    fallback: "No matching accredited business record found."
+                )
+            )
+        }
+
+        if httpResponse.statusCode == 403 || httpResponse.statusCode == 409 {
+            throw APIError.conflict(
+                decodeBackendError(
+                    from: data,
+                    statusCode: httpResponse.statusCode,
+                    endpoint: "POST /auth/business/verify-otp",
+                    fallback: "This business account cannot be claimed."
+                )
+            )
+        }
+
+        guard (200...299).contains(httpResponse.statusCode) else {
+            throw APIError.serverError(
+                decodeBackendError(
+                    from: data,
+                    statusCode: httpResponse.statusCode,
+                    endpoint: "POST /auth/business/verify-otp",
+                    fallback: "Unable to verify code and create business account. Please try again."
+                )
+            )
+        }
+
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        do {
+            let registrationResponse = try decoder.decode(BusinessRegistrationResponse.self, from: data)
+            self.authToken = registrationResponse.token
+            self.currentUserEmail = registrationResponse.user.email
+            self.currentBusinessProfile = registrationResponse.businessProfile
+            return registrationResponse
+        } catch {
+            #if DEBUG
+            let rawBody = String(data: data, encoding: .utf8) ?? "<non-UTF8 \(data.count) bytes>"
+            print("[APIService] POST /auth/business/verify-otp decode error: \(error)\nRaw body: \(rawBody)")
+            #endif
+            throw APIError.serverError("Received an unexpected response from the server while creating your business account.")
+        }
     }
 
     private static func normalizeCardholderVerificationField(_ value: String) -> String {
@@ -417,6 +713,7 @@ class APIService {
         }
         
         guard (200...299).contains(httpResponse.statusCode) else {
+            handleSessionUnauthorizedIfNeeded(statusCode: httpResponse.statusCode, data: data)
             throw URLError(.badServerResponse)
         }
         
@@ -562,6 +859,9 @@ class APIService {
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
+            if let httpResponse = response as? HTTPURLResponse {
+                handleSessionUnauthorizedIfNeeded(statusCode: httpResponse.statusCode, data: data)
+            }
             let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
             throw APIError.serverError(
                 backendError?.error ?? "Unable to record transaction. Please try again."
@@ -612,6 +912,9 @@ class APIService {
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
+            if let httpResponse = response as? HTTPURLResponse {
+                handleSessionUnauthorizedIfNeeded(statusCode: httpResponse.statusCode, data: data)
+            }
             let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
             throw APIError.serverError(
                 backendError?.error ?? "Unable to fetch business transactions."
@@ -670,6 +973,9 @@ class APIService {
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
+            if let httpResponse = response as? HTTPURLResponse {
+                handleSessionUnauthorizedIfNeeded(statusCode: httpResponse.statusCode, data: data)
+            }
             let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
             throw APIError.serverError(
                 backendError?.error ?? "Unable to fetch cardholder transactions."
@@ -699,6 +1005,9 @@ class APIService {
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
+            if let httpResponse = response as? HTTPURLResponse {
+                handleSessionUnauthorizedIfNeeded(statusCode: httpResponse.statusCode, data: data)
+            }
             let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
             throw APIError.serverError(
                 backendError?.error ?? "Unable to fetch business dashboard metrics."
@@ -726,6 +1035,9 @@ class APIService {
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
+            if let httpResponse = response as? HTTPURLResponse {
+                handleSessionUnauthorizedIfNeeded(statusCode: httpResponse.statusCode, data: data)
+            }
             let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
             throw APIError.serverError(
                 backendError?.error ?? "Unable to fetch business profile."
@@ -736,6 +1048,9 @@ class APIService {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let profile = try decoder.decode(BusinessProfile.self, from: data)
         self.currentBusinessProfile = profile
+        Task { @MainActor in
+            SessionManager.shared.updateCachedBusinessProfile(profile)
+        }
         return profile
     }
 
@@ -763,6 +1078,9 @@ class APIService {
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
+            if let httpResponse = response as? HTTPURLResponse {
+                handleSessionUnauthorizedIfNeeded(statusCode: httpResponse.statusCode, data: data)
+            }
             let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
             throw APIError.serverError(
                 backendError?.error ?? "Unable to update business profile. Please try again."
@@ -773,6 +1091,9 @@ class APIService {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let updatedProfile = try decoder.decode(BusinessProfile.self, from: data)
         self.currentBusinessProfile = updatedProfile
+        Task { @MainActor in
+            SessionManager.shared.updateCachedBusinessProfile(updatedProfile)
+        }
         return updatedProfile
     }
 
@@ -836,6 +1157,7 @@ class APIService {
         }
 
         guard (200...299).contains(httpResponse.statusCode) else {
+            handleSessionUnauthorizedIfNeeded(statusCode: httpResponse.statusCode, data: data)
             let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
             throw APIError.serverError(
                 backendError?.error ?? "Unable to update cardholder profile. Please try again."
@@ -846,10 +1168,21 @@ class APIService {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let updatedProfile = try decoder.decode(CardholderProfile.self, from: data)
         self.currentCardholderProfile = updatedProfile
+        let resolvedEmail: String?
         if let verifiedEmail = updatedProfile.email, !verifiedEmail.isEmpty {
             self.currentUserEmail = verifiedEmail
+            resolvedEmail = verifiedEmail
         } else if updatedProfile.requiresEmailVerification != true {
             self.currentUserEmail = trimmedEmail
+            resolvedEmail = trimmedEmail
+        } else {
+            resolvedEmail = nil
+        }
+        Task { @MainActor in
+            SessionManager.shared.updateCachedCardholderProfile(updatedProfile)
+            if let resolvedEmail {
+                SessionManager.shared.updateUserEmail(resolvedEmail)
+            }
         }
         return updatedProfile
     }
@@ -904,6 +1237,7 @@ class APIService {
         }
 
         guard (200...299).contains(httpResponse.statusCode) else {
+            handleSessionUnauthorizedIfNeeded(statusCode: httpResponse.statusCode, data: data)
             let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
             throw APIError.serverError(
                 backendError?.error ?? "Unable to verify email change. Please try again."
@@ -914,7 +1248,12 @@ class APIService {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let verifiedProfile = try decoder.decode(CardholderProfile.self, from: data)
         self.currentCardholderProfile = verifiedProfile
-        self.currentUserEmail = verifiedProfile.email ?? trimmedEmail
+        let verifiedEmail = verifiedProfile.email ?? trimmedEmail
+        self.currentUserEmail = verifiedEmail
+        Task { @MainActor in
+            SessionManager.shared.updateCachedCardholderProfile(verifiedProfile)
+            SessionManager.shared.updateUserEmail(verifiedEmail)
+        }
         return verifiedProfile
     }
 
@@ -965,6 +1304,7 @@ class APIService {
         }
 
         guard (200...299).contains(httpResponse.statusCode) else {
+            handleSessionUnauthorizedIfNeeded(statusCode: httpResponse.statusCode, data: data)
             let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
             throw APIError.serverError(
                 backendError?.error ?? "Failed to send verification code. Please try again."
@@ -1042,6 +1382,7 @@ class APIService {
         }
 
         guard (200...299).contains(httpResponse.statusCode) else {
+            handleSessionUnauthorizedIfNeeded(statusCode: httpResponse.statusCode, data: data)
             let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
             throw APIError.serverError(
                 backendError?.error ?? "Failed to send verification code. Please try again."
@@ -1099,6 +1440,7 @@ class APIService {
         }
 
         guard (200...299).contains(httpResponse.statusCode) else {
+            handleSessionUnauthorizedIfNeeded(statusCode: httpResponse.statusCode, data: data)
             let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
             throw APIError.serverError(
                 backendError?.error ?? "Unable to verify email change. Please try again."
@@ -1111,12 +1453,19 @@ class APIService {
 
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        if let updatedProfile = try? decoder.decode(BusinessProfile.self, from: data) {
+        let updatedProfile = try? decoder.decode(BusinessProfile.self, from: data)
+        if let updatedProfile {
             self.currentBusinessProfile = updatedProfile
         }
         let decoded = try? decoder.decode(VerifyBusinessEmailResponse.self, from: data)
         let verifiedEmail = (decoded?.email?.isEmpty == false ? decoded?.email : nil) ?? trimmedEmail
         self.currentUserEmail = verifiedEmail
+        Task { @MainActor in
+            if let updatedProfile {
+                SessionManager.shared.updateCachedBusinessProfile(updatedProfile)
+            }
+            SessionManager.shared.updateUserEmail(verifiedEmail)
+        }
         return verifiedEmail
     }
 

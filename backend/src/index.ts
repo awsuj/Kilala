@@ -258,6 +258,24 @@ const ensureOtpTable = async () => {
   `);
 };
 
+// Shared OTP email sender using the exact same mailTransporter, sender, and template
+const sendOtpEmail = async (to: string, otp: string) => {
+  const info = await mailTransporter.sendMail({
+    from: process.env.EMAIL_FROM || emailUser,
+    to,
+    subject: 'Your Kilala Verification Code',
+    text: `Your Kilala verification code is: ${otp}\n\nThis code will expire in 10 minutes.`,
+    html: `<div style="font-family: sans-serif; line-height: 1.5;">
+      <h2>Kilala Email Verification</h2>
+      <p>Your 6-digit verification code is:</p>
+      <p style="font-size: 24px; font-weight: bold; letter-spacing: 4px;">${otp}</p>
+      <p>This code will expire in 10 minutes.</p>
+    </div>`,
+  });
+  console.log(`[OTP Mailer] Sent verification email to ${to} (messageId: ${info.messageId})`);
+  return info;
+};
+
 // 2.1.2 Request Email OTP for Registration
 app.post('/api/auth/request-otp', async (req: Request, res: Response) => {
   const { email } = req.body;
@@ -663,6 +681,319 @@ const handleVerifyBusinessRecord = async (req: Request, res: Response) => {
 
 app.post('/api/auth/business/verify', handleVerifyBusinessRecord);
 app.post('/api/businesses/lookup', handleVerifyBusinessRecord);
+
+// 2.3.1b Send / Resend Business Signup Email OTP (standalone, does not touch Cardholder OTP routes)
+const handleSendBusinessSignupOTP = async (req: Request, res: Response) => {
+  const rawEmail = req.body.email;
+  const rawBusinessId = req.body.business_id ?? req.body.businessId;
+
+  if (!rawEmail || typeof rawEmail !== 'string' || !rawEmail.trim()) {
+    return res.status(400).json({ error: 'A valid email address is required.' });
+  }
+
+  const normalizedEmail = rawEmail.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    return res.status(400).json({ error: 'Please enter a valid email address.' });
+  }
+
+  try {
+    await ensureOtpTable();
+
+    const existingUser = await pool.query(
+      'SELECT id FROM users WHERE LOWER(email) = $1',
+      [normalizedEmail]
+    );
+    if (existingUser.rows.length > 0) {
+      return res.status(409).json({ error: 'This email is already in use by another account.' });
+    }
+
+    if (typeof rawBusinessId === 'string' && rawBusinessId.trim()) {
+      const bizRes = await pool.query(
+        `SELECT bp.id, bp.user_id, bp.is_accredited, u.email AS user_email, u.is_active AS user_is_active
+         FROM business_profiles bp
+         LEFT JOIN users u ON u.id = bp.user_id
+         WHERE bp.id = $1
+         LIMIT 1`,
+        [rawBusinessId.trim()]
+      );
+
+      if (bizRes.rows.length === 0) {
+        return res.status(404).json({ error: 'No matching accredited business record found.' });
+      }
+
+      const business = bizRes.rows[0];
+      if (!business.is_accredited) {
+        return res.status(403).json({
+          error: 'This business accreditation is currently inactive. Please contact your LGU.'
+        });
+      }
+
+      const isUnclaimed =
+        !business.user_id ||
+        isPlaceholderUnclaimedUser(business.user_email, business.user_is_active);
+      if (!isUnclaimed) {
+        return res.status(409).json({
+          error: 'This business record has already been claimed by an existing account.'
+        });
+      }
+    }
+
+    const otp = crypto.randomInt(100000, 1000000).toString();
+
+    await pool.query('DELETE FROM otp_verifications WHERE LOWER(email) = $1', [normalizedEmail]);
+    await pool.query(
+      `INSERT INTO otp_verifications (email, otp, expires_at, verified)
+       VALUES ($1, $2, NOW() + INTERVAL '10 minutes', FALSE)`,
+      [normalizedEmail, otp]
+    );
+
+    try {
+      await sendOtpEmail(normalizedEmail, otp);
+    } catch (mailError) {
+      console.error('[business/send-otp] Email delivery failed:', mailError);
+      return res.status(502).json({
+        error: 'Failed to deliver verification email. Please check the server email configuration and try again.'
+      });
+    }
+
+    return res.status(200).json({ message: 'OTP sent successfully' });
+  } catch (error) {
+    console.error('[business/send-otp] error:', error);
+    return res.status(500).json({
+      error: 'Failed to send verification code. Please check your email address and try again.'
+    });
+  }
+};
+
+app.post('/api/auth/business/send-otp', handleSendBusinessSignupOTP);
+app.post('/api/auth/business/resend-otp', handleSendBusinessSignupOTP);
+
+// 2.3.1c Verify Business Signup OTP & Atomically Finalize Business Account Creation
+app.post('/api/auth/business/verify-otp', async (req: Request, res: Response) => {
+  const rawEmail = req.body.email;
+  const rawOtp = req.body.otp;
+  const businessId = req.body.business_id ?? req.body.businessId;
+  const password = req.body.password;
+  const rawBranchName = req.body.branch_name ?? req.body.branchName ?? req.body.branch;
+  const rawCategory = req.body.category;
+  const rawPermitNo =
+    req.body.business_permit_no ?? req.body.businessPermitNo ?? req.body.permit_number;
+  const rawAddress = req.body.address;
+
+  if (!rawEmail || !rawOtp) {
+    return res.status(400).json({ error: 'Email and 6-digit verification code are required.' });
+  }
+
+  const normalizedEmail = String(rawEmail).trim().toLowerCase();
+  const trimmedOtp = String(rawOtp).trim();
+
+  if (trimmedOtp.length !== 6) {
+    return res.status(400).json({ error: 'Please enter the 6-digit verification code.' });
+  }
+
+  // If business_id/password are omitted, perform standalone OTP verification
+  if (!businessId || !password) {
+    try {
+      await ensureOtpTable();
+
+      const otpRes = await pool.query(
+        `SELECT id FROM otp_verifications
+         WHERE LOWER(email) = $1
+           AND otp = $2
+           AND verified = FALSE
+           AND expires_at > NOW()
+         ORDER BY expires_at DESC
+         LIMIT 1`,
+        [normalizedEmail, trimmedOtp]
+      );
+
+      if (otpRes.rows.length === 0) {
+        return res.status(400).json({ error: 'Invalid or Expired OTP' });
+      }
+
+      await pool.query(
+        `UPDATE otp_verifications
+         SET verified = TRUE, expires_at = NOW() + INTERVAL '10 minutes'
+         WHERE id = $1`,
+        [otpRes.rows[0].id]
+      );
+
+      return res.status(200).json({ message: 'OTP verified successfully' });
+    } catch (error) {
+      console.error('Business verify OTP error:', error);
+      return res.status(500).json({ error: 'Unable to verify OTP. Please try again.' });
+    }
+  }
+
+  const branchNameValue =
+    rawBranchName === undefined
+      ? undefined
+      : typeof rawBranchName === 'string'
+      ? rawBranchName.trim() || null
+      : null;
+  const categoryValue =
+    typeof rawCategory === 'string' && rawCategory.trim() !== ''
+      ? rawCategory.trim().toUpperCase()
+      : undefined;
+  const permitNoValue =
+    typeof rawPermitNo === 'string' && rawPermitNo.trim() !== ''
+      ? rawPermitNo.trim()
+      : undefined;
+  const addressValue =
+    typeof rawAddress === 'string' && rawAddress.trim() !== ''
+      ? rawAddress.trim()
+      : undefined;
+
+  const client = await pool.connect();
+  try {
+    await ensureOtpTable();
+
+    if (categoryValue) {
+      const allowed = await client.query(
+        'SELECT unnest(enum_range(NULL::business_category))::text AS value'
+      );
+      const allowedCategories: string[] = allowed.rows.map((row: { value: string }) => row.value);
+      if (!allowedCategories.includes(categoryValue)) {
+        return res.status(400).json({
+          error: `Invalid category. Choose one of: ${allowedCategories.join(', ')}`
+        });
+      }
+    }
+
+    await client.query('BEGIN');
+
+    const otpRes = await client.query(
+      `SELECT id FROM otp_verifications
+       WHERE LOWER(email) = $1
+         AND otp = $2
+         AND verified = FALSE
+         AND expires_at > NOW()
+       ORDER BY expires_at DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [normalizedEmail, trimmedOtp]
+    );
+
+    if (otpRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        error: 'Invalid or expired verification code. Please check the code or request a new one.'
+      });
+    }
+
+    const bizRes = await client.query(
+      'SELECT * FROM business_profiles WHERE id = $1 FOR UPDATE',
+      [businessId]
+    );
+
+    if (bizRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'No matching accredited business record found.' });
+    }
+
+    const business = bizRes.rows[0];
+
+    if (!business.is_accredited) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({
+        error: 'This business accreditation is currently inactive. Please contact your LGU.'
+      });
+    }
+
+    let existingPlaceholderUserId: string | null = null;
+    if (business.user_id) {
+      const existingUserRes = await client.query(
+        'SELECT id, email, is_active FROM users WHERE id = $1 FOR UPDATE',
+        [business.user_id]
+      );
+      const existingUser = existingUserRes.rows[0];
+      if (
+        existingUser &&
+        isPlaceholderUnclaimedUser(existingUser.email, existingUser.is_active)
+      ) {
+        existingPlaceholderUserId = existingUser.id;
+      } else {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          error: 'This business record has already been claimed by an account.'
+        });
+      }
+    }
+
+    const passwordHash = await bcrypt.hash(String(password), 10);
+    const userRes = existingPlaceholderUserId
+      ? await client.query(
+          `UPDATE users
+           SET email = $1,
+               password_hash = $2,
+               is_active = TRUE,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $3
+           RETURNING id, email, role`,
+          [normalizedEmail, passwordHash, existingPlaceholderUserId]
+        )
+      : await client.query(
+          `INSERT INTO users (email, password_hash, role)
+           VALUES ($1, $2, 'BUSINESS')
+           RETURNING id, email, role`,
+          [normalizedEmail, passwordHash]
+        );
+
+    const newUser = userRes.rows[0];
+
+    const updatedBizRes = await client.query(
+      `UPDATE business_profiles bp
+       SET user_id = $1,
+           branch_name = CASE WHEN $2::boolean THEN $3 ELSE bp.branch_name END,
+           category = COALESCE($4::business_category, bp.category),
+           business_permit_no = COALESCE($5, bp.business_permit_no),
+           address = COALESCE($6, bp.address),
+           updated_at = CURRENT_TIMESTAMP
+       FROM lgus l
+       WHERE bp.id = $7
+         AND l.id = bp.lgu_id
+       RETURNING bp.*, l.municipality_name AS lgu_name`,
+      [
+        newUser.id,
+        branchNameValue !== undefined,
+        branchNameValue ?? null,
+        categoryValue ?? null,
+        permitNoValue ?? null,
+        addressValue ?? null,
+        business.id
+      ]
+    );
+
+    await client.query(
+      'DELETE FROM otp_verifications WHERE LOWER(email) = $1',
+      [normalizedEmail]
+    );
+
+    await client.query('COMMIT');
+
+    const token = jwt.sign(
+      { id: newUser.id, email: newUser.email, role: newUser.role },
+      JWT_SECRET,
+      { expiresIn: '24h' }
+    );
+
+    return res.status(201).json({
+      message: 'Business account claimed successfully',
+      token,
+      user: newUser,
+      businessProfile: updatedBizRes.rows[0]
+    });
+  } catch (error: any) {
+    await client.query('ROLLBACK');
+    if (error.code === '23505') {
+      return res.status(409).json({ error: 'Email or Business Permit No. is already in use.' });
+    }
+    console.error('Business verify-otp & claim error:', error);
+    return res.status(500).json({ error: 'Unable to complete business account creation. Please try again.' });
+  } finally {
+    client.release();
+  }
+});
 
 // 2.3.2 Claim Pre-Accredited Business Account (after OTP verification)
 app.post('/api/auth/claim-business', async (req: Request, res: Response) => {

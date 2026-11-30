@@ -13,6 +13,10 @@ struct OTPVerificationView: View {
 
     enum Mode {
         case signup
+        case businessSignup(
+            onVerify: (String) async throws -> Void,
+            onResend: () async throws -> Void
+        )
         case emailChange(
             token: String,
             onVerified: (String) -> Void,
@@ -49,9 +53,16 @@ struct OTPVerificationView: View {
         switch mode {
         case .emailChange, .businessEmailChange:
             return true
-        case .signup:
+        case .signup, .businessSignup:
             return false
         }
+    }
+
+    private var isBusinessSignupMode: Bool {
+        if case .businessSignup = mode {
+            return true
+        }
+        return false
     }
 
     private var trimmedOTP: String {
@@ -71,6 +82,19 @@ struct OTPVerificationView: View {
         self.email = email
         self._isEmailVerified = isEmailVerified
         self.mode = .signup
+    }
+
+    init(
+        businessSignupEmail: String,
+        onVerify: @escaping (String) async throws -> Void,
+        onResend: @escaping () async throws -> Void
+    ) {
+        self.email = businessSignupEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self._isEmailVerified = .constant(false)
+        self.mode = .businessSignup(
+            onVerify: onVerify,
+            onResend: onResend
+        )
     }
 
     init(
@@ -363,13 +387,17 @@ struct OTPVerificationView: View {
                     if isLoading {
                         ProgressView()
                             .tint(.white)
-                        Text("Verifying Code...")
+                        Text(isBusinessSignupMode ? "Verifying & Creating Account..." : "Verifying Code...")
                     } else {
                         Image(systemName: "checkmark.shield.fill")
                             .font(.system(size: 16, weight: .semibold))
                             .accessibilityHidden(true)
 
-                        Text(isEmailChangeMode ? "Verify & Update Email" : "Verify Email")
+                        Text(
+                            isEmailChangeMode
+                                ? "Verify & Update Email"
+                                : (isBusinessSignupMode ? "Verify & Create Account" : "Verify Email")
+                        )
                     }
                 }
                 .font(.kilala(.callout, weight: .bold))
@@ -466,6 +494,12 @@ struct OTPVerificationView: View {
                         dismiss()
                     }
 
+                case .businessSignup(let onVerify, _):
+                    try await onVerify(trimmedOTP)
+                    await MainActor.run {
+                        self.isLoading = false
+                    }
+
                 case .emailChange(let token, let onVerified, let onProfileVerified):
                     let activeToken = token.isEmpty ? (APIService.shared.authToken ?? "") : token
                     let updatedProfile = try await APIService.shared.verifyCardholderEmailChange(
@@ -513,6 +547,9 @@ struct OTPVerificationView: View {
                 switch mode {
                 case .signup:
                     try await APIService.shared.requestRegistrationOTP(email: email)
+
+                case .businessSignup(_, let onResend):
+                    try await onResend()
 
                 case .emailChange(let token, _, _):
                     let activeToken = token.isEmpty ? (APIService.shared.authToken ?? "") : token

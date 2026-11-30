@@ -646,15 +646,14 @@ struct TransactionHistoryRow: View {
     @ViewBuilder
     private var metadataLine: some View {
         if showCardNumber, let cardNumber = item.lguIdNumber, !cardNumber.isEmpty {
-            (
-                Text(cardNumber)
-                    .font(.kilalaMono(size: 13, weight: .medium))
-                + Text(" · \(formattedTimestamp)")
-                    .font(.kilala(size: 13, weight: .regular, relativeTo: .footnote))
-            )
-            .foregroundColor(.kilalaInkSecondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
+            let cardNumberText = Text(cardNumber)
+                .font(.kilalaMono(size: 13, weight: .medium))
+            let timestampText = Text(" · \(formattedTimestamp)")
+                .font(.kilala(size: 13, weight: .regular, relativeTo: .footnote))
+            Text("\(cardNumberText)\(timestampText)")
+                .foregroundColor(.kilalaInkSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
         } else {
             Text(formattedTimestamp)
                 .font(.kilala(size: 13, weight: .regular, relativeTo: .footnote))
