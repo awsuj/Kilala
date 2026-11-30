@@ -524,7 +524,6 @@ struct OTPVerificationView: View {
                     await MainActor.run {
                         self.isLoading = false
                         onVerified(verifiedEmail)
-                        dismiss()
                     }
                 }
             } catch {
