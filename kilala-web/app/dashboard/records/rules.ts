@@ -1,19 +1,8 @@
-import type {
-  CardRecord,
-  CardSystemType,
-  DisabilityNature,
-  Status,
-} from "./types";
+import type { CardRecord, DisabilityNature, Status } from "./types";
 
 export const NATURE_LABELS: Record<DisabilityNature, string> = {
   PERMANENT: "Permanent",
   TEMPORARY_OR_PROGRESSIVE: "Temporary or Progressive",
-};
-
-export const CARD_SYSTEM_LABELS: Record<CardSystemType, string> = {
-  LEGACY_3_YEAR: "Legacy (3-Year)",
-  UPDATED_5_YEAR: "Updated (5-Year)",
-  UNIFIED_2026: "Unified (2026)",
 };
 
 export const DISABILITY_TYPES = [
@@ -26,12 +15,6 @@ export const DISABILITY_TYPES = [
   "LEARNING",
 ];
 
-const YEARS_BY_CARD_SYSTEM: Record<CardSystemType, number> = {
-  LEGACY_3_YEAR: 3,
-  UPDATED_5_YEAR: 5,
-  UNIFIED_2026: 5,
-};
-
 export const MIN_SENIOR_AGE = 60;
 export const EXPIRING_SOON_DAYS = 30;
 
@@ -43,15 +26,13 @@ function isLeapYear(year: number): boolean {
 export function computeExpiry(
   issuingDate: string,
   nature: DisabilityNature | null, // null for Seniors
-  cardSystem?: CardSystemType | null,
 ): string | null {
   if (!issuingDate || !nature) return null;
   if (nature === "PERMANENT") return null;
-  if (!cardSystem) return null;
 
-  const years = YEARS_BY_CARD_SYSTEM[cardSystem];
+  const TEMPORARY_VALIDITY_YEARS = 5;
   const [y, m, d] = issuingDate.split("-");
-  const expiryYear = Number(y) + years;
+  const expiryYear = Number(y) + TEMPORARY_VALIDITY_YEARS;
 
   const day = m === "02" && d === "29" && !isLeapYear(expiryYear) ? "28" : d;
 
@@ -92,6 +73,13 @@ export function computeStatus(
   return "Active";
 }
 
+/** "juan  dela cruz" -> "Juan Dela Cruz". Also handles hyphens and apostrophes. */
+export function toTitleCase(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/(^|[\s\-'])(\p{L})/gu, (_, sep, ch) => sep + ch.toUpperCase());
+}
+
 // Format: Last, First M.
 export function formatName(
   r: Pick<CardRecord, "firstName" | "middleName" | "lastName">,
@@ -109,3 +97,16 @@ export function formatDate(iso: string): string {
     day: "numeric",
   });
 }
+
+// While typing: spaces become one dash, no leading space
+export function normalizeCardNumber(value: string): string {
+  return value.replace(/^\s+/, "").replace(/\s+/g, "-").replace(/-{2,}/g, "-");
+}
+
+// On submit: also trim dashes left at the edges
+export function cleanCardNumber(value: string): string {
+  return normalizeCardNumber(value).replace(/^-+|-+$/g, "");
+}
+
+// For comparing IDs: ignore case, spaces and dashes
+export const squashId = (s: string) => s.toLowerCase().replace(/[\s-]/g, "");

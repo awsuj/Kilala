@@ -50,9 +50,7 @@ export default async function RecordsPage() {
 
   // admin may be null for SUPERADMIN callers — guard it.
   const lguName =
-    dashRes.status === "fulfilled"
-      ? (dashRes.value.admin?.lgu_name ?? "")
-      : "";
+    dashRes.status === "fulfilled" ? (dashRes.value.admin?.lgu_name ?? "") : "";
   const rows = listRes.value.map((r) => toCardRecord(r, lguName));
   const lgus: Lgu[] = lgusRes.status === "fulfilled" ? lgusRes.value : [];
 

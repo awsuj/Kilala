@@ -17,7 +17,6 @@ import {
 } from "lucide-react";
 import type {
   CardRecord,
-  CardSystemType,
   HistoryAction,
   NewRecordInput,
   Status,
@@ -27,7 +26,11 @@ import AddRecordDialog from "./AddRecordDialog";
 import RenewDialog from "./RenewDialog";
 import SuspendDialog from "./SuspendDialog";
 import DetailsSheet from "./DetailsSheet";
-import { createCardholder, renewCardholder, setCardholderStatus } from "./actions";
+import {
+  createCardholder,
+  renewCardholder,
+  setCardholderStatus,
+} from "./actions";
 import {
   EXPIRING_SOON_DAYS,
   computeExpiry,
@@ -77,10 +80,7 @@ function pick<T extends string>(
 }
 
 const norm = (s: string) =>
-  s
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
-    .toLowerCase();
+  s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 const squash = (s: string) => norm(s).replace(/[\s-]/g, "");
 
 type RowView = { r: CardRecord; status: Status; expiringSoon: boolean };
@@ -123,29 +123,22 @@ function getBadgeKey(status: Status, expiringSoon: boolean): BadgeKey {
   return "active";
 }
 
-const BADGES: Record<
-  BadgeKey,
-  { label: string; cls: string; Icon: LucideIcon }
-> = {
+const BADGES: Record<BadgeKey, { label: string; cls: string }> = {
   active: {
     label: "Active",
     cls: "bg-kilala-green/10 text-kilala-green",
-    Icon: Check,
   },
   expiringSoon: {
     label: "Expiring soon",
     cls: "bg-[#F4B740]/20 text-[#7a4f00]",
-    Icon: Clock,
   },
   expired: {
     label: "Expired",
     cls: "bg-[#B3261E]/10 text-[#B3261E]",
-    Icon: CalendarX,
   },
   suspended: {
     label: "Suspended",
     cls: "bg-[#11201B]/10 text-[#4A5753]",
-    Icon: Ban,
   },
 };
 
@@ -156,12 +149,11 @@ function StatusBadge({
   status: Status;
   expiringSoon: boolean;
 }) {
-  const { label, cls, Icon } = BADGES[getBadgeKey(status, expiringSoon)];
+  const { label, cls } = BADGES[getBadgeKey(status, expiringSoon)];
   return (
     <span
       className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${cls}`}
     >
-      <Icon className="size-3.5" aria-hidden="true" />
       {label}
     </span>
   );
@@ -256,7 +248,9 @@ function RecordsInner({
   const [sort, setSort] = useState<SortKey>(
     pick(sp.get("sort"), SORT_KEYS, "status"),
   );
-  const [dir, setDir] = useState<SortDir>(pick(sp.get("dir"), SORT_DIRS, "asc"));
+  const [dir, setDir] = useState<SortDir>(
+    pick(sp.get("dir"), SORT_DIRS, "asc"),
+  );
   const [page, setPage] = useState(Math.max(1, Number(sp.get("page")) || 1));
 
   const today = todayLocal();
@@ -410,7 +404,6 @@ function RecordsInner({
     const expiry = computeExpiry(
       input.issuingDate,
       input.pwd?.disabilityNature ?? null,
-      input.pwd?.cardSystemType ?? null,
     );
     startTransition(async () => {
       const res = await createCardholder(input, expiry);
@@ -439,17 +432,12 @@ function RecordsInner({
       (u) => `${formatName(u)} reinstated`,
     );
 
-  const handleRenew = (
-    id: string,
-    issuingDate: string,
-    cardSystem: CardSystemType,
-  ) => {
+  const handleRenew = (id: string, issuingDate: string) => {
     const current = rows.find((r) => r.id === id);
     if (!current) return;
     const expiry = computeExpiry(
       issuingDate,
       current.pwd?.disabilityNature ?? null,
-      cardSystem,
     );
     const updated = withLog(
       {
@@ -457,9 +445,7 @@ function RecordsInner({
         issuingDate,
         expiry,
         suspended: false,
-        pwd: current.pwd
-          ? { ...current.pwd, cardSystemType: cardSystem }
-          : current.pwd,
+        pwd: current.pwd,
       },
       "Renewed",
       expiry ? `Valid until ${expiry}` : "Lifetime card",
@@ -647,7 +633,10 @@ function RecordsInner({
                       {r.expiry ? formatDate(r.expiry) : "Lifetime"}
                     </TableCell>
                     <TableCell>
-                      <StatusBadge status={status} expiringSoon={expiringSoon} />
+                      <StatusBadge
+                        status={status}
+                        expiringSoon={expiringSoon}
+                      />
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center justify-end gap-2">

@@ -20,7 +20,11 @@ function validateFile(file: File): string | null {
 }
 
 // Downscale to keep uploads small: longest side ≤ 1024 px, JPEG ~0.85.
-async function downscale(blob: Blob, max = 1024, quality = 0.85): Promise<Blob> {
+async function downscale(
+  blob: Blob,
+  max = 1024,
+  quality = 0.85,
+): Promise<Blob> {
   const bitmap = await createImageBitmap(blob);
   const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
   const w = Math.max(1, Math.round(bitmap.width * scale));

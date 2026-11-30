@@ -1,12 +1,7 @@
-import type {
-  CardRecord,
-  CardSystemType,
-  DisabilityNature,
-  NewRecordInput,
-} from "./types";
+import type { CardRecord, DisabilityNature, NewRecordInput } from "./types";
 
 // Shape returned by GET /api/lgu/cardholders (cardholder_profiles row + email).
-// disability_nature / card_system_type are the additive columns — optional so
+// disability_nature is the additive columns — optional so
 // the adapter works against the current backend before the migration lands.
 export interface BackendCardholder {
   id: string;
@@ -20,15 +15,27 @@ export interface BackendCardholder {
   privilege_type: "PWD" | "SENIOR_CITIZEN";
   disability_type: string | null;
   disability_nature?: string | null;
-  card_system_type?: string | null;
   status: "ACTIVE" | "EXPIRED" | "REVOKED" | "SUSPENDED";
   issued_date: string;
   expiry_date: string | null;
   photo_url?: string | null;
 }
 
-/** Postgres DATE/TIMESTAMP can arrive as ISO; the UI wants bare YYYY-MM-DD. */
-const dateOnly = (s: string | null): string => (s ? s.slice(0, 10) : "");
+const MANILA_DATE = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Manila",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+/** Postgres dates can arrive as a plain date or as a UTC timestamp.
+ *  The UI wants YYYY-MM-DD in Philippine time. */
+const dateOnly = (s: string | null): string => {
+  if (!s) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s; // already a plain date
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? s.slice(0, 10) : MANILA_DATE.format(d);
+};
 
 export function toCardRecord(
   row: BackendCardholder,
@@ -42,6 +49,8 @@ export function toCardRecord(
     middleName: row.middle_name ?? "",
     lastName: row.last_name,
     birthdate: dateOnly(row.date_of_birth),
+    sex: row.sex,
+    address: row.address,
     issuingLgu: lguName || "—",
     issuingDate: dateOnly(row.issued_date),
     type: isPwd ? "PWD" : "Senior",
@@ -52,8 +61,6 @@ export function toCardRecord(
           disabilityNature:
             (row.disability_nature as DisabilityNature | undefined) ??
             (row.expiry_date ? "TEMPORARY_OR_PROGRESSIVE" : "PERMANENT"),
-          cardSystemType:
-            (row.card_system_type as CardSystemType | null) ?? undefined,
         }
       : undefined,
     // Senior Citizen cards never expire — ignore any stored expiry_date so a
@@ -78,12 +85,10 @@ export function newRecordBody(input: NewRecordInput, expiry: string | null) {
     date_of_birth: input.birthdate,
     sex: input.sex,
     address: input.address,
-    privilege_type:
-      input.privilegeType === "Senior" ? "SENIOR_CITIZEN" : "PWD",
+    privilege_type: input.privilegeType === "Senior" ? "SENIOR_CITIZEN" : "PWD",
     disability_type: input.pwd?.disabilityType ?? null,
     expiry_date: expiry,
     disability_nature: input.pwd?.disabilityNature ?? null,
-    card_system_type: input.pwd?.cardSystemType ?? null,
     issued_date: input.issuingDate || null,
     photo_url: input.photoUrl ?? null,
   };
