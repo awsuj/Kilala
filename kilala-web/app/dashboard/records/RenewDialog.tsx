@@ -11,30 +11,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Field } from "./AddRecordDialog";
-import type { CardRecord, CardSystemType } from "./types";
-import {
-  CARD_SYSTEM_LABELS,
-  computeExpiry,
-  formatName,
-  todayLocal,
-} from "./rules";
+import type { CardRecord } from "./types";
+import { computeExpiry, formatName, todayLocal } from "./rules";
 
 type Props = {
   record: CardRecord | null;
   onClose: () => void;
-  onConfirm: (
-    id: string,
-    issuingDate: string,
-    cardSystem: CardSystemType,
-  ) => void;
+  onConfirm: (id: string, issuingDate: string) => void;
 };
 
 export default function RenewDialog({ record, onClose, onConfirm }: Props) {
@@ -70,13 +54,11 @@ function RenewForm({
 }) {
   const today = todayLocal();
   const [issuingDate, setIssuingDate] = useState(today);
-  const [cardSystem, setCardSystem] = useState<CardSystemType>("UNIFIED_2026");
   const [error, setError] = useState("");
 
   const newExpiry = computeExpiry(
     issuingDate,
     record.pwd?.disabilityNature ?? null,
-    cardSystem,
   );
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
@@ -86,7 +68,7 @@ function RenewForm({
       return setError("Issuing date can't be in the future.");
     if (issuingDate < record.issuingDate)
       return setError("Can't be before the previous issuing date.");
-    onConfirm(record.id, issuingDate, cardSystem);
+    onConfirm(record.id, issuingDate);
     onClose();
   };
 
@@ -120,29 +102,6 @@ function RenewForm({
             }}
             aria-invalid={!!error}
           />
-        </Field>
-
-        <Field id="renewCardSystem" label="Card system*">
-          <Select
-            items={CARD_SYSTEM_LABELS}
-            value={cardSystem}
-            onValueChange={(v: string | null) => {
-              if (v) setCardSystem(v as CardSystemType);
-            }}
-          >
-            <SelectTrigger id="renewCardSystem" className="w-full">
-              <SelectValue placeholder="Select the card system" />
-            </SelectTrigger>
-            <SelectContent>
-              {(Object.keys(CARD_SYSTEM_LABELS) as CardSystemType[]).map(
-                (k) => (
-                  <SelectItem key={k} value={k}>
-                    {CARD_SYSTEM_LABELS[k]}
-                  </SelectItem>
-                ),
-              )}
-            </SelectContent>
-          </Select>
         </Field>
 
         {newExpiry && (

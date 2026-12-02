@@ -1,7 +1,6 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { Bell } from "lucide-react";
 import {
   Select,
   SelectContent,
@@ -19,6 +18,7 @@ const TITLES: Record<string, string> = {
   "/dashboard/businesses": "Businesses",
   "/dashboard/reports": "Reports",
   "/dashboard/accounts": "Accounts",
+  "/dashboard/settings": "Settings",
 };
 
 function titleFor(pathname: string): string {
@@ -66,10 +66,7 @@ export default function TopBar({ role, lgus = [], selectedCity }: Props) {
             value={selectedCity ?? ALL_CITIES}
             onValueChange={handleCityChange}
           >
-            <SelectTrigger
-              className="w-48"
-              aria-label="City"
-            >
+            <SelectTrigger className="w-48" aria-label="City">
               <SelectValue placeholder="All cities" />
             </SelectTrigger>
             <SelectContent>
@@ -84,14 +81,6 @@ export default function TopBar({ role, lgus = [], selectedCity }: Props) {
             </SelectContent>
           </Select>
         )}
-
-        <button
-          type="button"
-          aria-label="Notifications"
-          className="flex h-11 w-11 items-center justify-center rounded-xl border border-hairline bg-white text-slate-ink transition-colors hover:bg-surface"
-        >
-          <Bell className="h-5 w-5" aria-hidden="true" />
-        </button>
       </div>
     </header>
   );

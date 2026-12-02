@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -20,21 +21,20 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import type {
-  CardSystemType,
-  DisabilityNature,
-  NewRecordInput,
-  PrivilegeType,
-} from "./types";
+import type { DisabilityNature, NewRecordInput, PrivilegeType } from "./types";
 import type { Lgu } from "@/lib/lgus";
+import PhotoField from "./PhotoField";
 import {
-  CARD_SYSTEM_LABELS,
   DISABILITY_TYPES,
   MIN_SENIOR_AGE,
   NATURE_LABELS,
   ageOn,
   computeExpiry,
   todayLocal,
+  cleanCardNumber,
+  normalizeCardNumber,
+  squashId,
+  toTitleCase,
 } from "./rules";
 
 type FormState = {
@@ -51,7 +51,7 @@ type FormState = {
   // PWD only
   disabilityType: string;
   disabilityNature: DisabilityNature | "";
-  cardSystemType: CardSystemType | "";
+  photoUrl: string;
 };
 type Errors = Partial<Record<keyof FormState, string>>;
 
@@ -68,7 +68,7 @@ const emptyForm: FormState = {
   privilegeType: "",
   disabilityType: "",
   disabilityNature: "",
-  cardSystemType: "",
+  photoUrl: "",
 };
 
 export function Field({
@@ -110,23 +110,32 @@ export function Field({
 type Props = {
   existingIds: string[];
   lgus: Lgu[];
+  // SUPERADMIN picks the issuing LGU in the form; LGU_ADMIN's city is implicit.
+  isSuperAdmin: boolean;
   onAdd: (input: NewRecordInput) => void;
 };
 
-export default function AddRecordDialog({ existingIds, lgus, onAdd }: Props) {
+export default function AddRecordDialog({
+  existingIds,
+  lgus,
+  isSuperAdmin,
+  onAdd,
+}: Props) {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<FormState>(emptyForm);
   const [errors, setErrors] = useState<Errors>({});
+  const [photoUploading, setPhotoUploading] = useState(false);
 
   const setField = (field: keyof FormState, value: string) =>
     setForm((f) => ({ ...f, [field]: value }));
 
   const today = todayLocal();
 
-  // Card system only matters for non-permanent PWD cards (it decides the expiry)
-  const needsCardSystem =
-    form.privilegeType === "PWD" &&
-    form.disabilityNature === "TEMPORARY_OR_PROGRESSIVE";
+  // base-ui's SelectValue renders the raw value (the LGU id) unless given an
+  // items map to look up each value's label.
+  const lguItems = Object.fromEntries(
+    lgus.map((lgu) => [lgu.id, lgu.municipality_name]),
+  );
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
@@ -150,10 +159,12 @@ export default function AddRecordDialog({ existingIds, lgus, onAdd }: Props) {
 
     const card = form.cardNumber.trim().toLowerCase();
     if (!card) e.cardNumber = "Card number is required.";
-    else if (existingIds.some((id) => id.toLowerCase() === card))
+    else if (existingIds.some((id) => squashId(id) === card))
       e.cardNumber = "This card number already exists.";
 
-    if (!form.issuingLgu.trim()) e.issuingLgu = "Issuing LGU is required.";
+    // LGU admins file under their own city implicitly — only super admins pick.
+    if (isSuperAdmin && !form.issuingLgu.trim())
+      e.issuingLgu = "Issuing LGU is required.";
 
     if (!form.issuingDate) e.issuingDate = "Issuing date is required.";
     else if (form.issuingDate > today)
@@ -177,32 +188,35 @@ export default function AddRecordDialog({ existingIds, lgus, onAdd }: Props) {
       if (!form.disabilityType) e.disabilityType = "Select a disability type.";
       if (!form.disabilityNature)
         e.disabilityNature = "Select the nature of the disability.";
-      if (needsCardSystem && !form.cardSystemType)
-        e.cardSystemType = "Select the card system shown on the card.";
     }
     return e;
   };
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (photoUploading) return; // don't save before the photo finishes uploading
     const found = validate();
-    const { privilegeType, disabilityNature, cardSystemType } = form;
+    const { privilegeType, disabilityNature } = form;
     if (Object.keys(found).length > 0 || privilegeType === "") {
       setErrors(found);
       return;
     }
 
     const base: NewRecordInput = {
-      firstName: form.firstName.trim(),
-      middleName: form.middleName.trim(),
-      lastName: form.lastName.trim(),
+      firstName: toTitleCase(form.firstName.trim()),
+      middleName: toTitleCase(form.middleName.trim()),
+      lastName: toTitleCase(form.lastName.trim()),
       birthdate: form.birthday,
       sex: form.sex,
       address: form.address.trim(),
-      cardNumber: form.cardNumber.trim(),
+      cardNumber: cleanCardNumber(form.cardNumber),
       issuingLgu: form.issuingLgu.trim(),
+      // SUPERADMIN only — the picked LGU id drives which city the record is
+      // filed under (see createCardholder). Omitted for LGU admins.
+      issuingLguId: isSuperAdmin ? form.issuingLgu.trim() : undefined,
       issuingDate: form.issuingDate,
       privilegeType,
+      photoUrl: form.photoUrl || undefined,
     };
 
     if (privilegeType === "PWD") {
@@ -213,7 +227,6 @@ export default function AddRecordDialog({ existingIds, lgus, onAdd }: Props) {
           disabilityType: form.disabilityType,
           disabilityNature,
           // Permanent cards are lifetime, so no card system is needed
-          cardSystemType: cardSystemType === "" ? undefined : cardSystemType,
         },
       });
     } else {
@@ -226,13 +239,8 @@ export default function AddRecordDialog({ existingIds, lgus, onAdd }: Props) {
   const expiryPreview = (() => {
     if (!form.issuingDate || !form.privilegeType) return null;
     if (form.privilegeType === "Senior") return "Card does not expire.";
-    if (form.disabilityNature === "PERMANENT") return "Card does not expire.";
-    if (!form.disabilityNature || !form.cardSystemType) return null;
-    const exp = computeExpiry(
-      form.issuingDate,
-      form.disabilityNature,
-      form.cardSystemType,
-    );
+    if (!form.disabilityNature) return null;
+    const exp = computeExpiry(form.issuingDate, form.disabilityNature);
     return exp ? `Card valid until ${exp}.` : "Card does not expire.";
   })();
 
@@ -264,7 +272,9 @@ export default function AddRecordDialog({ existingIds, lgus, onAdd }: Props) {
                   id="firstName"
                   placeholder="Juan"
                   value={form.firstName}
-                  onChange={(e) => setField("firstName", e.target.value)}
+                  onChange={(e) =>
+                    setField("firstName", toTitleCase(e.target.value))
+                  }
                   aria-invalid={!!errors.firstName}
                 />
               </Field>
@@ -273,7 +283,9 @@ export default function AddRecordDialog({ existingIds, lgus, onAdd }: Props) {
                   id="middleName"
                   placeholder="Optional"
                   value={form.middleName}
-                  onChange={(e) => setField("middleName", e.target.value)}
+                  onChange={(e) =>
+                    setField("middleName", toTitleCase(e.target.value))
+                  }
                 />
               </Field>
               <Field id="lastName" label="Last name*" error={errors.lastName}>
@@ -281,7 +293,9 @@ export default function AddRecordDialog({ existingIds, lgus, onAdd }: Props) {
                   id="lastName"
                   placeholder="Dela Cruz"
                   value={form.lastName}
-                  onChange={(e) => setField("lastName", e.target.value)}
+                  onChange={(e) =>
+                    setField("lastName", toTitleCase(e.target.value))
+                  }
                   aria-invalid={!!errors.lastName}
                 />
               </Field>
@@ -299,19 +313,25 @@ export default function AddRecordDialog({ existingIds, lgus, onAdd }: Props) {
                 />
               </Field>
               <Field id="sex" label="Sex*" error={errors.sex}>
-                <select
-                  id="sex"
-                  value={form.sex}
-                  onChange={(e) => setField("sex", e.target.value)}
-                  aria-invalid={!!errors.sex}
-                  className="h-10 w-full appearance-none rounded-md border border-hairline bg-white px-3 text-sm"
-                >
-                  <option value="" disabled>
-                    Select sex
-                  </option>
-                  <option value="Male">Male</option>
-                  <option value="Female">Female</option>
-                </select>
+                <div className="relative">
+                  <select
+                    id="sex"
+                    value={form.sex}
+                    onChange={(e) => setField("sex", e.target.value)}
+                    aria-invalid={!!errors.sex}
+                    className="h-8 w-full appearance-none rounded-lg border border-input bg-transparent pl-2.5 pr-8 text-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20"
+                  >
+                    <option value="" disabled>
+                      Select sex
+                    </option>
+                    <option value="Male">Male</option>
+                    <option value="Female">Female</option>
+                  </select>
+                  <ChevronDown
+                    aria-hidden="true"
+                    className="pointer-events-none absolute right-2 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                  />
+                </div>
               </Field>
             </div>
 
@@ -325,48 +345,66 @@ export default function AddRecordDialog({ existingIds, lgus, onAdd }: Props) {
               />
             </Field>
 
+            <Field id="photo" label="Photo" optional>
+              <PhotoField
+                value={form.photoUrl || null}
+                onChange={(url) => setField("photoUrl", url ?? "")}
+                onUploadingChange={setPhotoUploading}
+              />
+            </Field>
+
             <Field
               id="cardNumber"
               label="Card number*"
               error={errors.cardNumber}
+              hint="Spaces are turned into dashes."
             >
               <Input
                 id="cardNumber"
+                autoComplete="off"
+                spellCheck={false}
                 placeholder="Card number as printed on the card"
                 value={form.cardNumber}
-                onChange={(e) => setField("cardNumber", e.target.value)}
+                onChange={(e) =>
+                  setField("cardNumber", normalizeCardNumber(e.target.value))
+                }
                 aria-invalid={!!errors.cardNumber}
               />
             </Field>
 
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field
-                id="issuingLgu"
-                label="Issuing LGU*"
-                error={errors.issuingLgu}
-              >
-                <Select
-                  value={form.issuingLgu}
-                  onValueChange={(v: string | null) =>
-                    setField("issuingLgu", v ?? "")
-                  }
+            <div
+              className={`grid gap-4 ${isSuperAdmin ? "sm:grid-cols-2" : ""}`}
+            >
+              {isSuperAdmin && (
+                <Field
+                  id="issuingLgu"
+                  label="Issuing LGU*"
+                  error={errors.issuingLgu}
                 >
-                  <SelectTrigger
-                    id="issuingLgu"
-                    className="w-full"
-                    aria-invalid={!!errors.issuingLgu}
+                  <Select
+                    items={lguItems}
+                    value={form.issuingLgu}
+                    onValueChange={(v: string | null) =>
+                      setField("issuingLgu", v ?? "")
+                    }
                   >
-                    <SelectValue placeholder="Select a city" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {lgus.map((lgu) => (
-                      <SelectItem key={lgu.id} value={lgu.municipality_name}>
-                        {lgu.municipality_name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
+                    <SelectTrigger
+                      id="issuingLgu"
+                      className="w-full"
+                      aria-invalid={!!errors.issuingLgu}
+                    >
+                      <SelectValue placeholder="Select a city" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {lgus.map((lgu) => (
+                        <SelectItem key={lgu.id} value={lgu.id}>
+                          {lgu.municipality_name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+              )}
               <Field
                 id="issuingDate"
                 label="Issuing date*"
@@ -460,8 +498,6 @@ export default function AddRecordDialog({ existingIds, lgus, onAdd }: Props) {
                         ...f,
                         disabilityNature: (v ?? "") as DisabilityNature | "",
                         // permanent cards don't use a card system, so clear any old pick
-                        cardSystemType:
-                          v === "PERMANENT" ? "" : f.cardSystemType,
                       }))
                     }
                   >
@@ -483,40 +519,6 @@ export default function AddRecordDialog({ existingIds, lgus, onAdd }: Props) {
                     </SelectContent>
                   </Select>
                 </Field>
-
-                {needsCardSystem && (
-                  <Field
-                    id="cardSystemType"
-                    label="Card system*"
-                    error={errors.cardSystemType}
-                    hint="Check the version of the card being encoded."
-                  >
-                    <Select
-                      items={CARD_SYSTEM_LABELS}
-                      value={form.cardSystemType}
-                      onValueChange={(v: string | null) =>
-                        setField("cardSystemType", v ?? "")
-                      }
-                    >
-                      <SelectTrigger
-                        id="cardSystemType"
-                        className="w-full"
-                        aria-invalid={!!errors.cardSystemType}
-                      >
-                        <SelectValue placeholder="Select the card system" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {(
-                          Object.keys(CARD_SYSTEM_LABELS) as CardSystemType[]
-                        ).map((k) => (
-                          <SelectItem key={k} value={k}>
-                            {CARD_SYSTEM_LABELS[k]}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                )}
               </>
             )}
 
@@ -534,7 +536,9 @@ export default function AddRecordDialog({ existingIds, lgus, onAdd }: Props) {
               >
                 Cancel
               </Button>
-              <Button type="submit">Add record</Button>
+              <Button type="submit" disabled={photoUploading}>
+                Add record
+              </Button>
             </DialogFooter>
           </form>
         </DialogContent>
