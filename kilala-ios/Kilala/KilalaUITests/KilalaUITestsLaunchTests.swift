@@ -24,8 +24,9 @@ final class KilalaUITestsLaunchTests: XCTestCase {
 
     @MainActor
     func testLaunch() throws {
-        let app = XCUIApplication()
-        app.launch()
+        // `launchApp` logs out of a login restored from an earlier test (PR #73), so the
+        // screenshot shows the login screen.
+        let app = launchApp()
 
         // Insert steps here to perform after app launch but before taking a screenshot,
         // such as logging into a test account or navigating somewhere in the app

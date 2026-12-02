@@ -126,6 +126,10 @@ final class CardholderAppUITests: XCTestCase {
 
     /// CH-04 · Logging Out or Reopening the App Requires Signing In Again – Positive
     @MainActor
+    /// Since PR #73 the app keeps the login (token in the Keychain) when it is closed, so step 3
+    /// no longer matches the plan's "reopening requires signing in again" (finding F-22, for the
+    /// PO to confirm). The test checks the new behaviour, and that Log Out ends the session for
+    /// good – also after the app is reopened.
     func testCH04_LogoutAndRelaunchRequireSigningInAgain() throws {
         try requireBackend()
         let app = launchApp()
@@ -136,17 +140,29 @@ final class CardholderAppUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts[UIText.cardholderHome].waitForExistence(timeout: 15))
         logOut(app)
 
-        // Step 3: log in again, close the app and reopen it.
+        // Step 3: log in again, close the app and reopen it – the cardholder stays signed in.
         logIn(app, email: UITestAccounts.cardholderPWD, password: UITestAccounts.password)
         dismissSavePasswordPromptIfShown(app)
         XCTAssertTrue(app.staticTexts[UIText.cardholderHome].waitForExistence(timeout: 15))
+        relaunch(app)
+        XCTAssertTrue(app.staticTexts[UIText.cardholderHome].waitForExistence(timeout: 15),
+                      "Since PR #73 a reopened app should keep the cardholder signed in")
+        XCTAssertFalse(app.buttons[UIText.login].exists)
+
+        // Step 4: Log Out, then reopen the app – the login screen shows; the session is gone.
+        logOut(app)
+        relaunch(app)
+        XCTAssertTrue(app.buttons[UIText.login].waitForExistence(timeout: 10),
+                      "After Log Out a reopened app should ask to sign in again")
+        XCTAssertFalse(app.staticTexts[UIText.cardholderHome].exists, "Log Out should end the saved session")
+    }
+
+    /// Closes the app and opens it again without logging out (unlike `launchApp`).
+    @MainActor
+    private func relaunch(_ app: XCUIApplication) {
         app.terminate()
         _ = app.wait(for: .notRunning, timeout: 5)
         app.launch()
-
-        XCTAssertTrue(app.buttons[UIText.login].waitForExistence(timeout: 10),
-                      "A reopened app should start on the login screen (the JWT is kept in memory only)")
-        XCTAssertFalse(app.staticTexts[UIText.cardholderHome].exists)
     }
 
     // MARK: 2. Cardholder sign-up

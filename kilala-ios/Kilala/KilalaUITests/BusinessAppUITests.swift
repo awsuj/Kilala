@@ -49,7 +49,7 @@ final class BusinessAppUITests: XCTestCase {
     func testBUS01_BusinessLogsInToScannerAndLogsOut() throws {
         try requireBackend()
         let app = openMerchantScanner()
-        XCTAssertTrue(app.textFields[UIText.qrDebugInput].exists, "The scanner should be ready for a QR code")
+        XCTAssertTrue(app.buttons[UIText.manualInputButton].exists, "The scanner should offer Manual QR Input")
         attachScreenshot(app, named: "BUS-01 Merchant Scanner")
         closeScanner(app)
         XCTAssertTrue(app.staticTexts[UIText.businessHome].exists, "Closing the scanner should return to the dashboard")
@@ -210,7 +210,7 @@ final class BusinessAppUITests: XCTestCase {
         app.buttons[UIText.dismissInvalid].tap()
         XCTAssertTrue(app.navigationBars[UIText.verificationResult].waitForNonExistence(timeout: 5),
                       "Dismissing should close the result")
-        XCTAssertTrue(app.textFields[UIText.qrDebugInput].exists, "Dismissing should return to the scanner")
+        XCTAssertTrue(app.buttons[UIText.manualInputButton].exists, "Dismissing should return to the scanner")
     }
 
     /// BUS-06 · Revoked Card Is Not Accepted – Negative
@@ -281,9 +281,16 @@ final class BusinessAppUITests: XCTestCase {
         let app = openMerchantScanner()
         verifyQR(app, token: UITestAccounts.juanQRToken)
 
-        XCTAssertTrue(app.staticTexts[UIText.accreditationError].waitForExistence(timeout: 10),
-                      "The accreditation error should be shown")
+        // Since PR #71 the scanner shows "Verification failed: <the app's error text>", which for
+        // the backend's 403 is a generic network error, so the reason is lost (finding F-21).
+        let error = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@",
+                                                         UIText.verificationFailedPrefix)).firstMatch
+        XCTAssertTrue(error.waitForExistence(timeout: 10), "A verification error should be shown")
         XCTAssertFalse(app.navigationBars[UIText.verificationResult].exists, "No result sheet should open")
+        knownIssue("F-21", "the scanner's error doesn't say the business accreditation is inactive") {
+            XCTAssertTrue(error.label.localizedCaseInsensitiveContains("accreditation"),
+                          "The error should mention the accreditation: \(error.label)")
+        }
         attachScreenshot(app, named: "BUS-08 Inactive accreditation")
     }
 
@@ -353,18 +360,19 @@ final class BusinessAppUITests: XCTestCase {
         XCTAssertTrue(alert.staticTexts[message].exists, "Unexpected confirmation message")
 
         // Step 2. Since PR #58 the history is the Transactions tab, under the scanner.
-        alert.buttons["OK"].tap()
+        alert.buttons[UIText.recordNext].tap()
         XCTAssertTrue(app.navigationBars[UIText.verificationResult].waitForNonExistence(timeout: 5))
         closeScanner(app)
         app.buttons[UIText.transactionsTab].tap()
 
-        // The list is sorted newest first. Each row reads "name, time, net, From original".
-        // Earlier runs left rows with the same amounts, so the newest row must also carry
-        // the current time.
+        // The list is sorted newest first. Each row reads "name, time, discount, Net amount"
+        // (dashboard rows add the date: "name, date · time, …"). Earlier runs left rows with the same
+        // amounts, so the newest row must also carry today's date and the current time.
         let newest = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@",
                                                       UITestAccounts.juanFullName + ", ")).firstMatch
         XCTAssertTrue(newest.waitForExistence(timeout: 10), "The history should list the new transaction")
-        XCTAssertTrue(newest.label.hasSuffix(", ₱987.60, From ₱1234.50"), "Unexpected newest row: \(newest.label)")
+        // Since PR #71 a Transactions row shows the discount and the net amount.
+        XCTAssertTrue(newest.label.hasSuffix(", ₱246.90, Net ₱987.60"), "Unexpected newest row: \(newest.label)")
         XCTAssertTrue(Self.isRecent(timeIn: newest.label), "The newest row isn't from just now: \(newest.label)")
         attachScreenshot(app, named: "BUS-11 Transaction history")
     }
@@ -376,17 +384,21 @@ final class BusinessAppUITests: XCTestCase {
         app.textFields[UIText.billAmountField]
     }
 
-    /// True when the time in a history row ("name, 5:32 PM, …") is within a few minutes
-    /// of now.
+    /// True when a history row ("name, Nov 26, 2026 · 5:32 PM, …") is from today and its
+    /// time is within a few minutes of now. A row without a date is checked on time only.
     private static func isRecent(timeIn rowLabel: String) -> Bool {
-        let parts = rowLabel.components(separatedBy: ", ")
-        guard parts.count > 1 else { return false }
+        let label = rowLabel.replacingOccurrences(of: "\u{202F}", with: " ")
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "h:mm a"
-        guard let rowTime = formatter.date(from: parts[1].replacingOccurrences(of: "\u{202F}", with: " ")) else {
+        if let dateRange = label.range(of: #"[A-Z][a-z]{2} \d{1,2}, \d{4}"#, options: .regularExpression) {
+            formatter.dateFormat = "MMM d, yyyy"
+            guard label[dateRange] == formatter.string(from: Date()) else { return false }
+        }
+        guard let timeRange = label.range(of: #"\d{1,2}:\d{2} [AP]M"#, options: .regularExpression) else {
             return false
         }
+        formatter.dateFormat = "h:mm a"
+        guard let rowTime = formatter.date(from: String(label[timeRange])) else { return false }
         let calendar = Calendar.current
         let now = calendar.dateComponents([.hour, .minute], from: Date())
         let row = calendar.dateComponents([.hour, .minute], from: rowTime)

@@ -40,14 +40,14 @@ final class KilalaUITests: XCTestCase {
 
     @MainActor
     func testAppLaunchesToLoginScreen() throws {
-        // UI tests must launch the application that they test.
-        let app = XCUIApplication()
-        app.launch()
+        // UI tests must launch the application that they test. `launchApp` logs out of a
+        // login restored from an earlier test (PR #73).
+        let app = launchApp()
 
         // Use XCTAssert and related functions to verify your tests produce the correct results.
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), "App did not reach the foreground")
         XCTAssertTrue(app.staticTexts[UIText.appTitle].waitForExistence(timeout: 10), "Login screen title missing")
-        XCTAssertTrue(app.buttons[UIText.login].exists, "Login button missing")
+        XCTAssertTrue(app.buttons[UIText.login].exists, "Sign In button missing")
         // XCUIAutomation Documentation
         // https://developer.apple.com/documentation/xcuiautomation
     }
