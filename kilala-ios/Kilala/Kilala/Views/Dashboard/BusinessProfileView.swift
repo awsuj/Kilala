@@ -32,6 +32,10 @@ struct BusinessProfileView: View {
     @State private var draftCategory: String = ""
     @State private var draftAddress: String = ""
 
+    // Email change navigation & alert state
+    @State private var isShowingChangeEmail: Bool = false
+    @State private var pendingEmailSuccessAlert: Bool = false
+
     // Loading & alert state
     @State private var isLoadingProfile: Bool = false
     @State private var isSaving: Bool = false
@@ -163,7 +167,25 @@ struct BusinessProfileView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .navigationBar)
         .task {
-            await loadCurrentProfile()
+            if !isShowingChangeEmail {
+                await loadCurrentProfile()
+            }
+        }
+        .navigationDestination(isPresented: $isShowingChangeEmail) {
+            BusinessChangeEmailView(
+                token: activeToken,
+                currentEmail: resolvedEmail
+            ) { verifiedEmail in
+                accountEmail = verifiedEmail
+                APIService.shared.currentUserEmail = verifiedEmail
+                pendingEmailSuccessAlert = true
+                isShowingChangeEmail = false
+            }
+        }
+        .onChange(of: isShowingChangeEmail) { _, isPresented in
+            if !isPresented {
+                presentPendingEmailSuccessAlertIfNeeded()
+            }
         }
         .alert("Profile Updated", isPresented: $showSuccessAlert) {
             Button("OK", role: .cancel) {}
@@ -378,15 +400,8 @@ struct BusinessProfileView: View {
                 .foregroundColor(.kilalaInkSecondary)
 
             VStack(spacing: 0) {
-                NavigationLink {
-                    BusinessChangeEmailView(
-                        token: activeToken,
-                        currentEmail: resolvedEmail
-                    ) { verifiedEmail in
-                        accountEmail = verifiedEmail
-                        APIService.shared.currentUserEmail = verifiedEmail
-                        showEmailSuccessAlert = true
-                    }
+                Button {
+                    isShowingChangeEmail = true
                 } label: {
                     accountSecurityRow(
                         icon: "envelope.fill",
@@ -689,6 +704,16 @@ struct BusinessProfileView: View {
             .replacingOccurrences(of: "_", with: " ")
             .capitalized
     }
+
+    private func presentPendingEmailSuccessAlertIfNeeded() {
+        guard pendingEmailSuccessAlert, !isShowingChangeEmail else {
+            return
+        }
+        pendingEmailSuccessAlert = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            showEmailSuccessAlert = true
+        }
+    }
 }
 
 // MARK: - Business Change Email Flow (Reuses OTPVerificationView)
@@ -725,6 +750,21 @@ private struct BusinessChangeEmailView: View {
     }
 
     var body: some View {
+        Group {
+            if isShowingOTP {
+                OTPVerificationView(
+                    businessEmail: pendingVerificationEmail,
+                    token: activeToken
+                ) { verifiedEmail in
+                    onSuccess(verifiedEmail)
+                }
+            } else {
+                changeEmailFormView
+            }
+        }
+    }
+
+    private var changeEmailFormView: some View {
         ZStack {
             Color.kilalaPaper
                 .ignoresSafeArea()
@@ -883,15 +923,6 @@ private struct BusinessChangeEmailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbarBackground(Color.kilalaPaper, for: .navigationBar)
-        .navigationDestination(isPresented: $isShowingOTP) {
-            OTPVerificationView(
-                businessEmail: pendingVerificationEmail,
-                token: activeToken
-            ) { verifiedEmail in
-                onSuccess(verifiedEmail)
-                dismiss()
-            }
-        }
     }
 
     private func handleRequestOTP() {
@@ -920,7 +951,9 @@ private struct BusinessChangeEmailView: View {
                 await MainActor.run {
                     isSendingOTP = false
                     pendingVerificationEmail = target
-                    isShowingOTP = true
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        isShowingOTP = true
+                    }
                 }
             } catch {
                 await MainActor.run {

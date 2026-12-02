@@ -512,7 +512,6 @@ struct OTPVerificationView: View {
                         let verifiedEmail = updatedProfile.email ?? email
                         onProfileVerified?(updatedProfile)
                         onVerified(verifiedEmail)
-                        dismiss()
                     }
 
                 case .businessEmailChange(let token, let onVerified):
@@ -525,7 +524,6 @@ struct OTPVerificationView: View {
                     await MainActor.run {
                         self.isLoading = false
                         onVerified(verifiedEmail)
-                        dismiss()
                     }
                 }
             } catch {
