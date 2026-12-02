@@ -404,16 +404,28 @@ jobs:
               for collection in "$dir"/*.postman_collection.json; do
                 [ -e "$collection" ] || continue
                 echo "Executing Postman collection: $collection"
-                ENV_FILE=""
-                # Look for matching environment file in the same directory
-                for env in "$dir"/*.postman_environment.json; do
-                  if [ -e "$env" ]; then
-                    ENV_FILE="-e $env"
-                    echo "Using environment: $env"
-                    break
-                  fi
-                done
-                npx --yes newman run "$collection" $ENV_FILE --global-var "baseUrl=${{ env.API_BASE_URL }}" --reporters cli
+                if [[ "$collection" == "qa-tests/Kilala_API_QA.postman_collection.json" || "$collection" == "qa-tests/Kilala_iOS_API_QA.postman_collection.json" ]]; then
+                  echo "Resetting dedicated cardholder QA fixtures before this collection..."
+                  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DELETE FROM users
+          WHERE id = (
+            SELECT user_id
+            FROM cardholder_profiles
+            WHERE lgu_id_number = 'MKT-PWD-2026-TEST-001'
+          );
+
+          UPDATE users
+          SET password_hash = '$2b$10$MockHashForTestingOnly123456789012'
+          WHERE email = 'juan.pwd@email.com';
+          SQL
+                fi
+                ENV_FILE="${collection%.postman_collection.json}.postman_environment.json"
+                if [ -f "$ENV_FILE" ]; then
+                  echo "Using environment: $ENV_FILE"
+                  npx --yes newman run "$collection" -e "$ENV_FILE" --global-var "baseUrl=${{ env.API_BASE_URL }}" --reporters cli
+                else
+                  npx --yes newman run "$collection" --global-var "baseUrl=${{ env.API_BASE_URL }}" --reporters cli
+                fi
                 FOUND=1
               done
             fi

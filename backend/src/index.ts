@@ -1708,8 +1708,17 @@ app.post(
          JOIN lgus l ON l.id = cp.lgu_id
          WHERE UPPER(TRIM(cp.qr_secret_token)) = UPPER($1)
             OR UPPER(TRIM(cp.lgu_id_number)) = UPPER($1)
-            OR UPPER($1) LIKE '%' || UPPER(TRIM(cp.lgu_id_number)) || '%'
-            OR UPPER($1) LIKE '%' || REGEXP_REPLACE(UPPER(TRIM(cp.lgu_id_number)), '-[0-9]{4}-', '-') || '%'
+            OR (
+              NULLIF(TRIM(cp.lgu_id_number), '') IS NOT NULL
+              AND (
+                LEFT(UPPER($1), LENGTH('KILALA-QR-' || UPPER(TRIM(cp.lgu_id_number)) || '-'))
+                  = 'KILALA-QR-' || UPPER(TRIM(cp.lgu_id_number)) || '-'
+                OR LEFT(
+                  UPPER($1),
+                  LENGTH('KILALA-QR-' || REGEXP_REPLACE(UPPER(TRIM(cp.lgu_id_number)), '-[0-9]{4}-', '-') || '-')
+                ) = 'KILALA-QR-' || REGEXP_REPLACE(UPPER(TRIM(cp.lgu_id_number)), '-[0-9]{4}-', '-') || '-'
+              )
+            )
             OR cp.id::text = $1
             OR cp.user_id::text = $1
          LIMIT 1`,

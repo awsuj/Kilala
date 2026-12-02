@@ -1,0 +1,507 @@
+{
+  "info": {
+    "_postman_id": "ba77de02-dcb0-4435-b617-308f21025bde",
+    "name": "Kilala iOS API QA",
+    "description": "Postman/Newman API coverage for cardholder and business iOS flows. Uses the seeded Makati QA accounts and records. Before rerunning the claim flow, reset its dedicated seed record with: DELETE FROM users WHERE id = (SELECT user_id FROM cardholder_profiles WHERE lgu_id_number = 'MKT-PWD-2026-TEST-001');",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "01 - Cardholder Verification",
+      "description": "Validates required input and verifies the seeded unclaimed cardholder record.",
+      "item": [
+        {
+          "name": "Verify Cardholder - Missing Required Fields",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/auth/verify-record",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"privilege_type\": \"PWD\",\n  \"card_id_number\": \"{{verifyCardIdNumber}}\",\n  \"first_name\": \"Ana\",\n  \"middle_name\": \"Marie\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Incomplete verification details return HTTP 400', function () { pm.response.to.have.status(400); });",
+                  "pm.test('Verification required-fields error is returned', function () { pm.expect(pm.response.json().error).to.eql('All fields are required for verification'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Verify Cardholder - Empty Body",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/auth/verify-record",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Empty verification body returns HTTP 400', function () { pm.response.to.have.status(400); });",
+                  "pm.test('Verification required-fields error is returned', function () { pm.expect(pm.response.json().error).to.eql('All fields are required for verification'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Verify Cardholder - Matching Unclaimed Record",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/auth/verify-record",
+            "description": "Matches the seeded, active, unclaimed QA cardholder record.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"privilege_type\": \"{{verifyPrivilegeType}}\",\n  \"card_id_number\": \"{{verifyCardIdNumber}}\",\n  \"first_name\": \"{{verifyFirstName}}\",\n  \"middle_name\": \"{{verifyMiddleName}}\",\n  \"last_name\": \"{{verifyLastName}}\",\n  \"date_of_birth\": \"{{verifyDateOfBirth}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Matching record returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.test('Response confirms the record and returns profile details', function () {",
+                  "  pm.expect(body.message).to.eql('Record verified successfully');",
+                  "  pm.expect(body.profile_id).to.be.a('string').and.not.empty;",
+                  "  pm.expect(body.first_name).to.eql(pm.environment.get('verifyFirstName'));",
+                  "  pm.expect(body.middle_name).to.eql(pm.environment.get('verifyMiddleName'));",
+                  "  pm.expect(body.last_name).to.eql(pm.environment.get('verifyLastName'));",
+                  "});",
+                  "if (body.profile_id) pm.environment.set('verifiedCardholderId', body.profile_id);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "02 - Cardholder Profile",
+      "description": "Logs in the seeded cardholder and retrieves their card profile.",
+      "item": [
+        {
+          "name": "Cardholder - Login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/auth/login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{cardholderEmail}}\",\n  \"password\": \"{{seededPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Cardholder login returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.test('Login returns a CARDHOLDER user and JWT', function () {",
+                  "  pm.expect(body.message).to.eql('Login successful');",
+                  "  pm.expect(body.user.role).to.eql('CARDHOLDER');",
+                  "  pm.expect(body.user.email).to.eql(pm.environment.get('cardholderEmail'));",
+                  "  pm.expect(body.token.split('.')).to.have.lengthOf(3);",
+                  "});",
+                  "pm.environment.set('cardholderToken', body.token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Cardholder - Get Profile and Card",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{cardholderToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/cardholder/me",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Cardholder profile returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.test('Profile includes the required card and LGU information', function () {",
+                  "  pm.expect(body.lgu_id_number).to.eql(pm.environment.get('cardholderIdNumber'));",
+                  "  pm.expect(body.privilege_type).to.eql('PWD');",
+                  "  pm.expect(body.status).to.eql('ACTIVE');",
+                  "  pm.expect(body.qr_secret_token).to.be.a('string').and.not.empty;",
+                  "  pm.expect(body.lgu_name).to.eql('Makati City');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "03 - Business QR Verification",
+      "description": "Uses the seeded accredited business account to scan recognized and unrecognized QR codes.",
+      "item": [
+        {
+          "name": "Business - Login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/auth/login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{businessEmail}}\",\n  \"password\": \"{{seededPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Business login returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.test('Login returns a BUSINESS user and JWT', function () {",
+                  "  pm.expect(body.message).to.eql('Login successful');",
+                  "  pm.expect(body.user.role).to.eql('BUSINESS');",
+                  "  pm.expect(body.user.email).to.eql(pm.environment.get('businessEmail'));",
+                  "  pm.expect(body.token.split('.')).to.have.lengthOf(3);",
+                  "});",
+                  "pm.environment.set('businessToken', body.token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Business - Scan Recognized Cardholder QR",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{businessToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/verify/scan",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"qr_token\": \"{{cardholderQrToken}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Recognized QR scan returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.test('Scan confirms a valid cardholder and returns card details', function () {",
+                  "  pm.expect(body.isValid).to.eql(true);",
+                  "  pm.expect(body.message).to.eql('Valid Privilege Card');",
+                  "  pm.expect(body.cardholderSummary).to.be.an('object');",
+                  "  pm.expect(body.cardholderSummary.fullName).to.eql('Juan Santos Dela Cruz');",
+                  "  pm.expect(body.cardholderSummary.privilegeType).to.eql('PWD');",
+                  "  pm.expect(body.cardholderSummary.lguName).to.eql('Makati City');",
+                  "});",
+                  "if (body.logId) pm.environment.set('lastScanLogId', body.logId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Business - Scan Unrecognized QR",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{businessToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/verify/scan",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"qr_token\": \"UNKNOWN-QR-12345\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Unrecognized QR scan returns HTTP 404', function () { pm.response.to.have.status(404); });",
+                  "const body = pm.response.json();",
+                  "pm.test('Response marks the QR as unrecognized', function () {",
+                  "  pm.expect(body.isValid).to.eql(false);",
+                  "  pm.expect(body.message).to.eql('Unrecognized or counterfeit QR code');",
+                  "  pm.expect(body.cardholderSummary).to.eql(null);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "04 - Business Transactions",
+      "description": "Records a transaction for the seeded cardholder, then verifies it appears in the business transaction history.",
+      "item": [
+        {
+          "name": "Business - Record Transaction",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{businessToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/transactions/record",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cardholder_id\": \"{{cardholderId}}\",\n  \"original_amount\": 1500.00,\n  \"discounted_amount\": 1200.00\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Transaction is recorded with HTTP 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.test('Response contains the recorded transaction details', function () {",
+                  "  pm.expect(body.message).to.eql('Transaction recorded successfully');",
+                  "  pm.expect(body.id).to.be.a('string').and.not.empty;",
+                  "  pm.expect(body.cardholder_id).to.eql(pm.environment.get('cardholderId'));",
+                  "  pm.expect(body.original_amount).to.eql(1500);",
+                  "  pm.expect(body.discounted_amount).to.eql(1200);",
+                  "});",
+                  "if (body.id) pm.environment.set('recordedTransactionId', body.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Business - Get Transaction History",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{businessToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/transactions/business",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Business transaction history returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.test('History includes the transaction created by this run', function () {",
+                  "  pm.expect(body).to.be.an('array');",
+                  "  pm.expect(body.some((transaction) => transaction.id === pm.environment.get('recordedTransactionId'))).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "05 - Cardholder Scan History",
+      "description": "Reads scan history after the recognized scan request has created a verification log.",
+      "item": [
+        {
+          "name": "Cardholder - Get Scan History",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{cardholderToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/cardholder/history",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Cardholder scan history returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.test('History contains the scan created during this collection run', function () {",
+                  "  pm.expect(body).to.be.an('array').and.not.empty;",
+                  "  const log = body.find((entry) => entry.id === pm.environment.get('lastScanLogId'));",
+                  "  pm.expect(log).to.be.an('object');",
+                  "  pm.expect(log.scanned_at).to.be.a('string').and.not.empty;",
+                  "  pm.expect(log.business_name).to.eql('Mercury Drug');",
+                  "  pm.expect(log.is_valid).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
