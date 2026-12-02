@@ -220,8 +220,10 @@ extension XCTestCase {
 
     // MARK: App navigation
 
-    /// Launches a fresh copy of the app. The app keeps no session between
-    /// launches, so every test starts on the login screen.
+    /// Launches a fresh copy of the app on the login screen. Since PR #73 the app keeps the
+    /// last login (token in the Keychain) and reopens on that user's dashboard, so a test that
+    /// ended signed in would leave the next one signed in. Any restored session is logged out
+    /// here, so every test starts on the login screen.
     @MainActor
     @discardableResult
     func launchApp() -> XCUIApplication {
@@ -231,8 +233,15 @@ extension XCTestCase {
             _ = app.wait(for: .notRunning, timeout: 5)
         }
         app.launch()
-        XCTAssertTrue(app.staticTexts[UIText.appTitle].waitForExistence(timeout: 10),
-                      "Login screen did not appear after launch")
+        let signIn = app.buttons[UIText.login]
+        let signedIn = app.buttons.matching(NSPredicate(format: "label IN %@",
+                                                        [UIText.profileTab, UIText.logout])).firstMatch
+        let deadline = Date().addingTimeInterval(10)
+        while !signIn.exists && !signedIn.exists && Date() < deadline {
+            _ = signIn.waitForExistence(timeout: 0.5)
+        }
+        if !signIn.exists && signedIn.exists { logOut(app) }
+        XCTAssertTrue(signIn.waitForExistence(timeout: 10), "Login screen did not appear after launch")
         return app
     }
 

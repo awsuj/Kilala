@@ -6,7 +6,7 @@
 | **Author** | Edson John Willie (QA / iOS Developer) |
 | **Branch** | `test/app/automation-plan` (Sprint 1 suite: `test/app/sprint-1`, merged in PR #38) |
 | **Targets** | `KilalaTests` (Swift Testing) · `KilalaUITests` (XCTest / XCUIAutomation) |
-| **Last run** | 27 Nov 2026 · Xcode 27.2 · iPhone 17 simulator (iOS 27.2) · see [§7](#7-latest-results) |
+| **Last run** | 2 Dec 2026 · Xcode 27.2 · iPhone 17 simulator (iOS 27.2) · see [§7](#7-latest-results) |
 
 Related QA work: web Playwright tests ([PR #31](https://github.com/awsuj/Kilala/pull/31)) and backend Postman collection ([PR #32](https://github.com/awsuj/Kilala/pull/32)). This suite is the iOS counterpart and uses the same seeded accounts and error messages.
 
@@ -176,7 +176,7 @@ The whole suite is skipped if `GET /api/health` doesn't answer.
 
 ### 3.2 UI tests – `KilalaUITests` (XCTest)
 
-These implement the iOS test cases of the **MCO4 Automation Test Plan** one-to-one: test method `testCH01_…` is plan case CH-01, and so on. Each test follows the plan's steps and expected results. The tests start in portrait from a cold launch on the login screen and close the app afterwards. The screenshot tests (`KilalaUITestsLaunchTests`) set no orientation, because Xcode runs them in each configuration.
+These implement the iOS test cases of the **MCO4 Automation Test Plan** one-to-one: test method `testCH01_…` is plan case CH-01, and so on. Each test follows the plan's steps and expected results. The tests start in portrait from a cold launch on the login screen and close the app afterwards. Since PR #73 the app remembers the last login (token in the Keychain), so `launchApp` logs out of any restored session before a test begins. The screenshot tests (`KilalaUITestsLaunchTests`) set no orientation, because Xcode runs them in each configuration.
 
 **Known issues.** Some expected results in the plan describe behaviour the app on `dev` doesn't have yet (it was proposed in closed PR #41). Those checks are wrapped in `knownIssue("F-0x", …)`, which uses `XCTExpectFailure`: the failure is reported as *expected* and linked to its finding in §8, so the suite stays green while the gap stays visible. When the app is fixed, XCTest reports "expected failure but none occurred" – the signal to remove the wrapper.
 
@@ -189,7 +189,7 @@ These implement the iOS test cases of the **MCO4 Automation Test Plan** one-to-o
 | CH-01 | Cardholder logs in and sees their Digital ID (PWD and senior citizen) | Positive | Live | **My Kilala ID** with MAKATI CITY, the **masked** name (`J*** S. D*** C***`), privilege type, card number, Status: ACTIVE and the QR image; tapping the QR code shows the name (`Juan S. Dela Cruz` – middle initial since PR #67). For Juan and Maria | – |
 | CH-02 | Wrong password is rejected | Negative | Live | An error is shown and the app stays on login. Plan: the message is "Invalid email or password" | F-03 (message) |
 | CH-03 | Login stays disabled until email and password are entered | Negative | – | Disabled (empty) → disabled (password only) → enabled | – |
-| CH-04 | Logging out or reopening the app requires signing in again | Positive | Live | Log Out (Profile tab, since PR #67) returns to login; after relaunch the login screen shows (the JWT is kept in memory only) | – |
+| CH-04 | Logging out or reopening the app requires signing in again | Positive | Live | Log Out (Profile tab, since PR #67) returns to login. Since PR #73 a reopened app **keeps** the cardholder signed in (the plan expected the login screen – F-22); after Log Out, a reopened app shows the login screen | – |
 | CH-05 | Sign-up requires names, card number and a past date of birth | Negative | – | Empty form → "Please fill in your first name, last name, and physical card number." Plan: date left on today → "Please select your date of birth."; future months disabled | F-06 (date checks) |
 | CH-06 | Sign-up details that match no LGU record are rejected | Negative | Live | Juan's record with a blank middle name → "No matching LGU record found…"; no create-login step. Plan: plus the middle-name hint | F-02 (hint) |
 | CH-07 | Cardholder verifies their LGU record and creates a login | Positive | Live | "Record Found!" with Ana's name; **Proceed** opens the create-login step (email, password, confirm password, "Send OTP to email"), where **Create Account** stays disabled until the email is verified | – |
@@ -434,7 +434,7 @@ Use these to check by hand what the automated tests cover, for example during Sp
 | M-05 | Log in as `maria.senior@email.com`. | "My Kilala ID" with Maria's senior citizen card. | CH-01 |
 | M-06 | Log in as `cashier@mercury-mkt.com`. Tap **Scan QR**, then **Close**. Open **Profile** and tap **Log Out**. | Dashboard ("Mercury Drug · Makati City", Accredited, Discounts Given, Net Sales Collected, Gross Sales, Recent Activity rows with date and time); Scan QR opens the scanner full screen with **Manual QR Input** at the top right; Log Out returns to login. | BUS-01 |
 | M-07 | Log in as `admin@makati.gov.ph`. | Message to use the Kilala Web Portal, and a Logout button. | `testLGUAdminIsDirectedToWebPortal` |
-| M-08 | Log in as Juan, then quit the app from the app switcher and reopen it. | Login screen; you must sign in again. | CH-04 |
+| M-08 | Log in as Juan, then quit the app from the app switcher and reopen it. Then **Profile → Log Out**, quit and reopen again. | Since PR #73 the app reopens on Juan's dashboard (still signed in); after Log Out it reopens on the login screen. *(The plan expected the login screen both times – F-22.)* | CH-04 |
 | M-09 | Stop the backend (Ctrl-C in its terminal) and log in as Juan. Restart the backend afterwards. | "Invalid credentials or server offline." | Manual only |
 | M-10 | Tap **Claim Cardholder ID**. | "Register Account" with PWD / Senior Citizen choices, name fields, card number, date of birth, Verify Record. | CH-05 |
 | M-11 | Tap **Verify Record** with an empty form, then with only a first name. | "Please fill in your first name, last name, and physical card number." both times. | CH-05 |
@@ -468,6 +468,16 @@ curl -s localhost:5001/api/business/me   -H "Authorization: Bearer <token>"
 All runs used Xcode 27.2, the iPhone 17 simulator (iOS 27.2) and a local backend on a local PostgreSQL database loaded with `schema.sql` + `seed.sql`. For runs A and B, PR #32's unclaimed record (Ana Santos) was also added to the **local** database so that LIVE-07 could run.
 
 > **How results are counted:** the result summary counts each test **function** once. Cases of a parameterized test (for example AUTH-03's four status codes) and the four configurations of each screenshot test are not counted separately. That gives 47 unit tests and 22 UI tests, 69 in total.
+
+**Run I – after PR #73 (remembered login, business sign-up email code), branch `test/app/business-polish-tests`, everything, write tests on: passed – 72 passed, 4 known issues, 0 failed, 0 skipped (76 tests).** 2 Dec 2026, one test at a time, about 20 minutes. Since PR #73 the app keeps the last login in the Keychain and reopens signed in, so a test that ended signed in left the next one on a dashboard; `launchApp` now logs out of a restored session, and the two launch tests that started the app directly use it too. CH-04 checks the new behaviour (reopening keeps the cardholder signed in; after Log Out, reopening shows the login screen) – the plan expected the login screen after reopening, so this is finding F-22 for the PO. PR #73's business sign-up email code comes after the point where BUS-02 and BUS-03 stop, so those tests didn't change. An earlier attempt the same morning skipped every live test because the local backend wasn't running after the Mac restarted; restart it with `npm run dev` (§4.2) and check `/api/health` before a run.
+
+| Group | Passed | Known issue (expected failure) | Failed |
+|---|---|---|---|
+| `KilalaTests` (unit) | 47 | – | 0 |
+| CH-01 – CH-08 | 5 | 3 (CH-02, CH-05, CH-06) | 0 |
+| BUS-01 – BUS-11 | 10 | 1 (BUS-08 F-21) | 0 |
+| Cardholder dashboard, supporting UI tests and launch screenshots | 10 | – | 0 |
+| **Total** | **72** | **4** | **0** |
 
 **Run H – after the business and cardholder polish (PRs #70, #71), branch `test/app/business-polish-tests`, everything, write tests on: passed – 72 passed, 4 known issues, 0 failed, 0 skipped (76 tests).** 27 Nov 2026, one test at a time. The run took 82 minutes on the clock because the Mac went to sleep (lid closed) partway through, which only paused the tests; a normal run takes about 17 minutes. PR #71 removed the dashboard heading the tests used ("NET SALES COLLECTED"), replaced the scanner's Simulator Debug Input with a **Manual QR Input** sheet, removed the scanner's navigation bar, renamed the "Transaction Recorded" alert's button to "Record Next", and changed the Transactions rows to show the discount and net amount. This branch follows those changes. BUS-08 is a new known issue: the scanner's error for an inactive accreditation is now a generic network error (F-21). PR #70's changes to cardholder sign-up and verify-record passed the cardholder tests without changes. The test data was cleaned afterwards with the SQL in §4.3.
 
@@ -572,6 +582,7 @@ These issues came up while designing and running the tests. **None are fixed by 
 | F-19 | Database | PR #64 changes `business_profiles.user_id` in `schema.sql` to allow NULL and to `ON DELETE SET NULL` (it was `NOT NULL … ON DELETE CASCADE`), with no migration. Only new databases get the change; the shared and Render databases keep the old rule, so `schema.sql` and the real databases no longer match. The code still works with the old rule (it also accepts the placeholder users from PR #61). Add a migration, or keep `schema.sql` as it was. | Medium |
 | F-20 | Business sign-up (question for the PO) | Step 1 proves ownership with the business name, LGU, permit number and TIN. The permit is usually posted in the store and the TIN is printed on receipts, so someone other than the owner could claim an unclaimed business. Is that enough, or should the LGU give the owner a claim code? | Question |
 | F-21 | Business scanner | Since PR #71, when verification fails the scanner shows "Verification failed: " plus the app's error text. For an inactive accreditation (backend 403 "Business accreditation is currently inactive") `APIService.verifyScan` throws a generic `URLError`, so the cashier sees "Verification failed: The operation couldn't be completed. (NSURLErrorDomain error -1011.)" and isn't told why. The friendly fallback ("Unable to verify QR code. Check your connection or business accreditation.") can't appear, because the error text is never empty. Pass the backend's message through, or show the fallback for HTTP errors. Tracked by BUS-08. | Medium |
+| F-22 | Login (question for the PO) | Since PR #73 the app keeps the login token in the Keychain and reopens signed in, until the user logs out or the token expires (24 hours). The MCO4 plan's CH-04 expects reopening the app to require signing in again. Keeping the session is common and the token is stored securely (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`), but a shared or lost phone stays signed in to a cardholder's Digital ID or a business's scanner. Confirm the intended behaviour; CH-04 now checks the new behaviour and that Log Out ends the session. | Question |
 
 ---
 
@@ -581,7 +592,7 @@ These issues came up while designing and running the tests. **None are fixed by 
 - **QR verification, card status, discounts and transaction history** are covered by BUS-04 – BUS-11 and CH-08. The QR code is typed in the scanner's Manual QR Input sheet (PR #71), not scanned.
 - The **camera** isn't available in the simulator, so the scanner's camera path can't be UI-tested there.
 - **LIVE-07** and **CH-07** need the unclaimed QA record (in `seed.sql` on `dev`). They are skipped if it is missing or already claimed.
-- **Token expiry** after 24 hours isn't simulated in the app. JWT-01 checks the expiry claim, and JWT-03 checks that the backend rejects invalid tokens.
+- **Token expiry** after 24 hours isn't simulated in the app. JWT-01 checks the expiry claim, and JWT-03 checks that the backend rejects invalid tokens. Since PR #73 a remembered login whose token has expired should return to the login screen on the next launch (`SessionManager.refreshRestoredSessionIfNeeded`); check it by hand by reopening the app more than 24 hours after signing in.
 - `testLaunchPerformance` is the Xcode template's measurement. It has no baseline, so it never fails. Each launch takes about 2.6 s (§7), but the test launches and closes the app several times, so it adds about 40 seconds to a full run.
 - CH-06 and CH-07 set the date of birth through the picker's month and year wheels (`setDateOfBirth`). This relies on the system picker's accessibility labels ("DatePicker.Show", "March 17"), so an iOS update could require changing the helper.
 - iOS's "Save Password?" prompt can appear a few seconds after login and swallow the next tap. `logOut`, `openScanner` and `verifyQR` dismiss it and retry; if a UI test fails on a tap right after login, check the failure screenshot for this prompt first.
