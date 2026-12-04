@@ -20,6 +20,14 @@ You can start editing the page by modifying `app/page.tsx`. The page auto-update
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
+## Playwright QA
+
+Playwright tests are grouped under `qa-tests/pages/` by web page, with API-only checks in `qa-tests/api/` and cross-page/live-data checks in `qa-tests/integration/`. Run the full suite with `npm run test:e2e`, or target a page with `npx playwright test qa-tests/pages/reports`.
+
+The suite removes generated QA cardholders and businesses left by runs older than 30 minutes before tests start, and removes newly created QA records in test cleanup. This cleanup is limited to the suite's reserved QA ID and permit prefixes and is available only outside production.
+
+The settings password-change test mutates the shared QA admin account, so it is skipped in the regular parallel run. Run it by itself with `$env:RUN_SHARED_PASSWORD_CHANGE_TEST='1'; npx playwright test qa-tests/pages/settings/settings.spec.ts --project=chromium --workers=1`.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

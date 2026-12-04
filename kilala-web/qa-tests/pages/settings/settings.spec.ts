@@ -93,6 +93,10 @@ test.describe('Settings password management', () => {
     request,
     browserName,
   }) => {
+    test.skip(
+      process.env.RUN_SHARED_PASSWORD_CHANGE_TEST !== "1",
+      'This test changes a shared QA account password; run it separately with RUN_SHARED_PASSWORD_CHANGE_TEST=1.',
+    );
     test.skip(browserName !== 'chromium', 'This test temporarily changes a shared QA account.');
 
     const token = await loginAsAdmin(request, page);

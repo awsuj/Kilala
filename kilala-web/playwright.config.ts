@@ -13,6 +13,7 @@ import { defineConfig, devices } from '@playwright/test';
  */
 export default defineConfig({
   testDir: './qa-tests',
+  globalTeardown: './qa-tests/teardown.ts',
   timeout: 30_000,
   expect: {
     timeout: 10_000,
@@ -38,17 +39,24 @@ export default defineConfig({
   /* Configure projects for major browsers */
   projects: [
     {
+      name: "qa-cleanup",
+      testMatch: "**/setup/cleanup.setup.ts",
+    },
+    {
       name: 'chromium',
+      dependencies: ["qa-cleanup"],
       use: { ...devices['Desktop Chrome'] },
     },
 
     {
       name: 'firefox',
+      dependencies: ["qa-cleanup"],
       use: { ...devices['Desktop Firefox'] },
     },
 
     {
       name: 'webkit',
+      dependencies: ["qa-cleanup"],
       use: { ...devices['Desktop Safari'] },
     },
 
