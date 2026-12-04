@@ -211,9 +211,9 @@ test.describe('LGU live backend data', () => {
       '/api/lgu/businesses',
       token,
     );
-    const business = businesses.find((item) => item.email === 'qa.business@example.test');
+    const business = businesses.find((item) => item.email === 'cashier@mercury-mkt.com');
 
-    expect(business, 'The QA Test Business fixture should exist in the LGU').toBeDefined();
+    expect(business, 'The seeded Mercury Drug business should exist in the LGU').toBeDefined();
     if (!business) return;
 
     const restoreAccreditation = async () => {
