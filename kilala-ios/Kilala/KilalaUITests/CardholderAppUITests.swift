@@ -91,12 +91,8 @@ final class CardholderAppUITests: XCTestCase {
 
         logIn(app, email: UITestAccounts.cardholderPWD, password: wrongPassword)
 
-        let anyLoginError = app.staticTexts.matching(
-            NSPredicate(format: "label IN %@", [UIText.wrongPasswordError, UIText.currentLoginError])).firstMatch
-        XCTAssertTrue(anyLoginError.waitForExistence(timeout: 10), "A login error should be shown")
-        knownIssue("F-03", "every login failure shows \"\(UIText.currentLoginError)\"") {
-            XCTAssertEqual(anyLoginError.label, UIText.wrongPasswordError)
-        }
+        XCTAssertTrue(app.staticTexts[UIText.wrongPasswordError].waitForExistence(timeout: 10),
+                      "The wrong-password message should be shown")
         XCTAssertTrue(app.buttons[UIText.login].exists, "The app should stay on the login screen")
         XCTAssertFalse(app.staticTexts[UIText.cardholderHome].exists, "A wrong password must not sign in")
         attachScreenshot(app, named: "CH-02 Wrong password")
@@ -188,10 +184,8 @@ final class CardholderAppUITests: XCTestCase {
         dismissKeyboard(app)
         scrollIntoView(verifyButton, in: app)
         verifyButton.tap()
-        knownIssue("F-06", "the date of birth defaults to today and is not checked") {
-            XCTAssertTrue(app.staticTexts[UIText.dateOfBirthRequired].waitForExistence(timeout: 5),
-                          "Leaving the date of birth on today should be rejected")
-        }
+        XCTAssertTrue(app.staticTexts[UIText.dateOfBirthRequired].waitForExistence(timeout: 5),
+                      "Leaving the date of birth on today should be rejected")
 
         // Step 3: future dates can't be picked – the calendar can't move past the current month.
         let picker = app.datePickers.firstMatch
@@ -199,9 +193,7 @@ final class CardholderAppUITests: XCTestCase {
         picker.tap()
         let nextMonth = app.buttons["DatePicker.NextMonth"]
         XCTAssertTrue(nextMonth.waitForExistence(timeout: 5), "Calendar did not open")
-        knownIssue("F-06", "the date of birth picker accepts future dates") {
-            XCTAssertFalse(nextMonth.isEnabled, "The picker should not allow future months")
-        }
+        XCTAssertFalse(nextMonth.isEnabled, "The picker should not allow future months")
         attachScreenshot(app, named: "CH-05 Date of birth picker")
     }
 
@@ -228,9 +220,7 @@ final class CardholderAppUITests: XCTestCase {
 
         let error = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", UIText.noMatchingRecord)).firstMatch
         XCTAssertTrue(error.waitForExistence(timeout: 10), "The no-match message should be shown")
-        knownIssue("F-02", "there is no hint that a blank middle name can cause the mismatch") {
-            XCTAssertTrue(error.label.contains(UIText.middleNameHint), "Missing middle-name hint: \(error.label)")
-        }
+        XCTAssertTrue(error.label.contains(UIText.middleNameHint), "Missing middle-name hint: \(error.label)")
         XCTAssertFalse(app.secureTextFields.firstMatch.exists, "The create-login step must not appear")
         attachScreenshot(app, named: "CH-06 No matching record")
     }

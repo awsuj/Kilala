@@ -69,7 +69,7 @@ extension NetworkTests {
 
         @Test("LIVE-02 Wrong password is rejected by APIService")
         func wrongPasswordRejected() async {
-            await #expect(throws: URLError.self) {
+            await expectAPIError(.unauthorized, message: "Invalid email or password") {
                 _ = try await api.login(email: TestAccounts.cardholderPWD, password: "not-the-password")
             }
             #expect(api.authToken == nil)

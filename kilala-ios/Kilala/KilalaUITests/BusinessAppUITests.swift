@@ -281,16 +281,14 @@ final class BusinessAppUITests: XCTestCase {
         let app = openMerchantScanner()
         verifyQR(app, token: UITestAccounts.juanQRToken)
 
-        // Since PR #71 the scanner shows "Verification failed: <the app's error text>", which for
-        // the backend's 403 is a generic network error, so the reason is lost (finding F-21).
+        // The scanner shows "Verification failed: <reason>"; since the F-21 fix the reason is the
+        // backend's message ("Business accreditation is currently inactive").
         let error = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@",
                                                          UIText.verificationFailedPrefix)).firstMatch
         XCTAssertTrue(error.waitForExistence(timeout: 10), "A verification error should be shown")
         XCTAssertFalse(app.navigationBars[UIText.verificationResult].exists, "No result sheet should open")
-        knownIssue("F-21", "the scanner's error doesn't say the business accreditation is inactive") {
-            XCTAssertTrue(error.label.localizedCaseInsensitiveContains("accreditation"),
-                          "The error should mention the accreditation: \(error.label)")
-        }
+        XCTAssertTrue(error.label.localizedCaseInsensitiveContains("accreditation"),
+                      "The error should mention the accreditation: \(error.label)")
         attachScreenshot(app, named: "BUS-08 Inactive accreditation")
     }
 
