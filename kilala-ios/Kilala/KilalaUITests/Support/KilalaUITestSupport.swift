@@ -65,10 +65,8 @@ enum UIText {
     static let login = "Sign In"
     static let createAccount = "Claim Cardholder ID"
     static let registerBusinessLink = "Register a Business"
-    /// What the MCO4 plan expects for a wrong password (CH-02). The app currently shows
-    /// `currentLoginError` for every failure (finding F-03).
+    /// What the MCO4 plan expects for a wrong password (CH-02); shown since the F-03 fix.
     static let wrongPasswordError = "Invalid email or password"
-    static let currentLoginError = "Invalid credentials or server offline."
 
     // ContentView / post-login screens
     /// Heading of the cardholder Home tab (plain text since PR #67, no navigation bar).
@@ -155,9 +153,7 @@ enum UIText {
     static let noMatchingCardholder = "No Matching Cardholder Record"
     static let revokedReason = "Card status is REVOKED"
     static let expiredReason = "Privilege card has expired"
-    /// What the MCO4 plan expects for an inactive accreditation (BUS-08). Since PR #71 the
-    /// scanner shows "Verification failed: …" with a generic error instead (finding F-21).
-    static let accreditationError = "Unable to verify QR code. Check your connection or business accreditation."
+    /// The scanner's error prefix; the backend's reason follows it (BUS-08, fixed F-21).
     static let verificationFailedPrefix = "Verification failed:"
     static let discountSection = "Apply 20% Statutory Discount"
     static let billAmountField = "Total Bill Amount"

@@ -309,9 +309,21 @@ struct LoginView: View {
                 isLoading = false
                 onLoginSuccess(response)
             } catch {
-                errorMessage = "Invalid credentials or server offline."
+                errorMessage = Self.loginErrorMessage(for: error)
                 isLoading = false
             }
         }
+    }
+
+    /// A wrong password, a deactivated account and an unreachable server each get their
+    /// own message (finding F-03).
+    static func loginErrorMessage(for error: Error) -> String {
+        if let apiError = error as? APIError, let message = apiError.errorDescription {
+            return message
+        }
+        if error is URLError {
+            return "Can't reach the server. Check your connection and try again."
+        }
+        return "Something went wrong while signing in. Please try again."
     }
 }

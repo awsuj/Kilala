@@ -44,12 +44,18 @@ enum APIError: LocalizedError {
     case conflict(String)
     case badRequest(String)
     case serverError(String)
-    
+    /// 401: wrong credentials, or the request needs a login.
+    case unauthorized(String)
+    /// 403: the user is signed in but not allowed (e.g. a deactivated account or an inactive accreditation).
+    case forbidden(String)
+
     var errorDescription: String? {
         switch self {
         case .conflict(let message),
              .badRequest(let message),
-             .serverError(let message):
+             .serverError(let message),
+             .unauthorized(let message),
+             .forbidden(let message):
             return message
         }
     }
@@ -145,10 +151,24 @@ class APIService {
         // Execute the network call
         let (data, response) = try await URLSession.shared.data(for: request)
         
-        // Check for HTTP errors (e.g., 401 Unauthorized)
-        guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
-            // In a production app, you would decode the error message here
+        guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
+        }
+
+        // Pass the backend's reason on, so the login screen can tell a wrong password from
+        // a deactivated account or a server problem (finding F-03).
+        guard (200...299).contains(httpResponse.statusCode) else {
+            let backendMessage = (try? JSONDecoder().decode(BackendErrorBody.self, from: data))?.resolvedMessage
+            switch httpResponse.statusCode {
+            case 400:
+                throw APIError.badRequest(backendMessage ?? "Email and password are required")
+            case 401:
+                throw APIError.unauthorized(backendMessage ?? "Invalid email or password")
+            case 403:
+                throw APIError.forbidden(backendMessage ?? "This account can't sign in.")
+            default:
+                throw APIError.serverError(backendMessage ?? "The server couldn't sign you in. Please try again later.")
+            }
         }
         
         // Decode the successful JSON response
@@ -228,9 +248,21 @@ class APIService {
         
         guard (200...299).contains(httpResponse.statusCode) else {
             handleSessionUnauthorizedIfNeeded(statusCode: httpResponse.statusCode, data: data)
-            throw URLError(.badServerResponse)
+            // Pass the backend's reason on (for example "Business accreditation is currently
+            // inactive"), so the cashier is told why verification failed (finding F-21).
+            let backendMessage = (try? JSONDecoder().decode(BackendErrorBody.self, from: data))?.resolvedMessage
+            switch httpResponse.statusCode {
+            case 400:
+                throw APIError.badRequest(backendMessage ?? "Enter a valid QR code.")
+            case 401:
+                throw APIError.unauthorized(backendMessage ?? "Your session has expired. Please sign in again.")
+            case 403:
+                throw APIError.forbidden(backendMessage ?? "This business can't verify cards right now.")
+            default:
+                throw APIError.serverError(backendMessage ?? "Unable to verify QR code. Please try again.")
+            }
         }
-        
+
         return try JSONDecoder().decode(VerificationResponse.self, from: data)
     }
     
