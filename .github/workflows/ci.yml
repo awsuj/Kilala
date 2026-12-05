@@ -433,3 +433,73 @@ jobs:
           if [ $FOUND -eq 0 ]; then
             echo "No Postman collections found to execute."
           fi
+
+  # PHASE 5B: Web E2E Testing (Playwright)
+  e2e-testing:
+    name: Phase 5 - Web E2E Testing (Playwright)
+    needs: application-build
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgrespassword
+          POSTGRES_DB: kilala_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: 'postgresql://postgres:postgrespassword@localhost:5432/kilala_test'
+      JWT_SECRET: 'supersecretkilalakey'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Initialize and Seed PostgreSQL Database
+        run: |
+          echo "Initializing database schema and seed data..."
+          export PGPASSWORD=postgrespassword
+          psql -h localhost -U postgres -d kilala_test -f backend/src/schema/schema.sql
+          psql -h localhost -U postgres -d kilala_test -f backend/src/schema/seed.sql
+          echo "Database successfully populated!"
+
+      - name: Restore dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            backend/node_modules
+            kilala-web/node_modules
+            kilala-mobile/node_modules
+            mobile/node_modules
+          key: ${{ runner.os }}-dependencies-${{ hashFiles('**/package-lock.json', '**/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-dependencies-
+
+      - name: Install Playwright Chromium Browser
+        working-directory: kilala-web
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E Tests
+        working-directory: kilala-web
+        run: |
+          npm run cf-typegen --if-present
+          npx playwright test --project=chromium
+
+      - name: Archive Playwright Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: kilala-web/playwright-report/
+          retention-days: 7
