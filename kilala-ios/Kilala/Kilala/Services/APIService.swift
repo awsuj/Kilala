@@ -87,8 +87,31 @@ class APIService {
     var currentUserEmail: String?
     var currentBusinessProfile: BusinessProfile?
     var currentCardholderProfile: CardholderProfile?
+
+    private let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 60
+        return URLSession(configuration: config)
+    }()
     
     private init() {} // Prevent multiple instances
+
+    private func performData(for request: URLRequest) async throws -> (Data, URLResponse) {
+        do {
+            return try await session.data(for: request)
+        } catch let urlError as URLError where urlError.code == .timedOut {
+            throw APIError.serverError("Request timed out. Please check your connection and try again.")
+        }
+    }
+
+    private func performData(from url: URL) async throws -> (Data, URLResponse) {
+        do {
+            return try await session.data(from: url)
+        } catch let urlError as URLError where urlError.code == .timedOut {
+            throw APIError.serverError("Request timed out. Please check your connection and try again.")
+        }
+    }
 
     private func decodeBackendError(
         from data: Data,
@@ -143,7 +166,7 @@ class APIService {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
         // Execute the network call
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         // Check for HTTP errors (e.g., 401 Unauthorized)
         guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
@@ -174,7 +197,7 @@ class APIService {
         request.httpMethod = "GET"
         request.setValue("Bearer \(activeToken)", forHTTPHeaderField: "Authorization")
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -212,7 +235,7 @@ class APIService {
         let body = ["qr_token": qrToken.trimmingCharacters(in: .whitespacesAndNewlines)]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -239,7 +262,7 @@ class APIService {
             throw URLError(.badURL)
         }
         
-        let (data, response) = try await URLSession.shared.data(from: url)
+        let (data, response) = try await performData(from: url)
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
@@ -261,7 +284,7 @@ class APIService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -323,7 +346,7 @@ class APIService {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -385,7 +408,7 @@ class APIService {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -484,7 +507,7 @@ class APIService {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -578,7 +601,7 @@ class APIService {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -696,7 +719,7 @@ class APIService {
         
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -734,25 +757,43 @@ class APIService {
         let body: [String: String] = ["email": email]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
         }
         
         if httpResponse.statusCode == 400 {
-            let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
-            throw APIError.badRequest(backendError?.error ?? "Please enter a valid email address.")
+            throw APIError.badRequest(
+                decodeBackendError(
+                    from: data,
+                    statusCode: httpResponse.statusCode,
+                    endpoint: "POST /auth/request-otp",
+                    fallback: "Please enter a valid email address."
+                )
+            )
         }
         
         if httpResponse.statusCode == 409 {
-            let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
-            throw APIError.conflict(backendError?.error ?? "This email is already in use.")
+            throw APIError.conflict(
+                decodeBackendError(
+                    from: data,
+                    statusCode: httpResponse.statusCode,
+                    endpoint: "POST /auth/request-otp",
+                    fallback: "This email is already in use."
+                )
+            )
         }
         
         guard (200...299).contains(httpResponse.statusCode) else {
-            let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
-            throw APIError.serverError(backendError?.error ?? "Failed to send verification code. Please try again.")
+            throw APIError.serverError(
+                decodeBackendError(
+                    from: data,
+                    statusCode: httpResponse.statusCode,
+                    endpoint: "POST /auth/request-otp",
+                    fallback: "Failed to send verification code. Please try again."
+                )
+            )
         }
     }
 
@@ -771,20 +812,32 @@ class APIService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
         }
         
         if httpResponse.statusCode == 400 {
-            let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
-            throw APIError.badRequest(backendError?.error ?? "Invalid or Expired OTP")
+            throw APIError.badRequest(
+                decodeBackendError(
+                    from: data,
+                    statusCode: httpResponse.statusCode,
+                    endpoint: "POST /auth/verify-otp",
+                    fallback: "Invalid or Expired OTP"
+                )
+            )
         }
         
         guard (200...299).contains(httpResponse.statusCode) else {
-            let backendError = try? JSONDecoder().decode(BackendErrorBody.self, from: data)
-            throw APIError.serverError(backendError?.error ?? "Unable to verify OTP. Please try again.")
+            throw APIError.serverError(
+                decodeBackendError(
+                    from: data,
+                    statusCode: httpResponse.statusCode,
+                    endpoint: "POST /auth/verify-otp",
+                    fallback: "Unable to verify OTP. Please try again."
+                )
+            )
         }
     }
 
@@ -804,7 +857,7 @@ class APIService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -855,7 +908,7 @@ class APIService {
         )
         request.httpBody = try JSONEncoder().encode(payload)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
@@ -908,7 +961,7 @@ class APIService {
         request.httpMethod = "GET"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
@@ -969,7 +1022,7 @@ class APIService {
         request.httpMethod = "GET"
         request.setValue("Bearer \(activeToken)", forHTTPHeaderField: "Authorization")
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
@@ -1001,7 +1054,7 @@ class APIService {
         request.httpMethod = "GET"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
@@ -1031,7 +1084,7 @@ class APIService {
         request.httpMethod = "GET"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
@@ -1074,7 +1127,7 @@ class APIService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
@@ -1136,7 +1189,7 @@ class APIService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -1216,7 +1269,7 @@ class APIService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -1283,7 +1336,7 @@ class APIService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -1361,7 +1414,7 @@ class APIService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -1419,7 +1472,7 @@ class APIService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -1496,7 +1549,7 @@ class APIService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await performData(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
