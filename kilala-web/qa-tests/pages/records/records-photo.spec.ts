@@ -106,16 +106,18 @@ test.describe("Add Record — cardholder photo", () => {
     await dialog.getByLabel("Address*").fill("123 QA St, Makati");
     await dialog.getByLabel("Card number*").fill(card);
     await dialog.getByRole("combobox", { name: /Issuing LGU/i }).click();
-    await page.getByRole("option", { name: "Quezon City" }).click();
+    await page.getByRole("option", { name: "Makati City" }).click();
     await dialog.getByLabel("Issuing date*").fill("2025-01-01");
     await dialog.getByText("Senior Citizen", { exact: true }).click();
     await setPhoto(dialog);
 
     await dialog.getByRole("button", { name: "Add record" }).click();
     await expect(dialog).not.toBeVisible();
+    await expect(page.getByRole("status")).toContainText("Tester, Foto added");
 
-    // Open the new record's details and confirm the photo renders.
-    await page.getByText(card).click();
+    const search = page.getByRole("searchbox", { name: "Search by ID or name" });
+    await search.fill(card);
+    await page.getByText(card, { exact: true }).click();
     await expect(
       page.getByRole("dialog").locator('img[src*="/api/photos/"]'),
     ).toBeVisible();
@@ -147,12 +149,14 @@ test.describe("Add Record — cardholder photo", () => {
     await dialog.getByLabel("Address*").fill("456 QA St, Makati");
     await dialog.getByLabel("Card number*").fill(card);
     await dialog.getByRole("combobox", { name: /Issuing LGU/i }).click();
-    await page.getByRole("option", { name: "Quezon City" }).click();
+    await page.getByRole("option", { name: "Makati City" }).click();
     await dialog.getByLabel("Issuing date*").fill("2025-01-01");
     await dialog.getByText("Senior Citizen", { exact: true }).click();
 
     await dialog.getByRole("button", { name: "Add record" }).click();
     await expect(dialog).not.toBeVisible();
-    await expect(page.getByText(card)).toBeVisible();
+    await expect(page.getByRole("status")).toContainText("Tester, Nophoto added");
+    await page.getByRole("searchbox", { name: "Search by ID or name" }).fill(card);
+    await expect(page.getByText(card, { exact: true })).toBeVisible();
   });
 });

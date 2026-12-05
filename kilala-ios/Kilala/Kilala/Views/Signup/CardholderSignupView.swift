@@ -202,9 +202,11 @@ struct CardholderSignupView: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 fieldLabel("Date of Birth *")
                                 HStack {
+                                    // Only past dates can be picked (finding F-06).
                                     DatePicker(
                                         "Select date",
                                         selection: $dateOfBirth,
+                                        in: ...Date(),
                                         displayedComponents: .date
                                     )
                                     .datePickerStyle(.compact)
@@ -411,6 +413,13 @@ struct CardholderSignupView: View {
             return
         }
 
+        // The picker starts on today, so a date of birth of today (or later) means it was
+        // never chosen (finding F-06).
+        guard dateOfBirth < Calendar.current.startOfDay(for: Date()) else {
+            errorMessage = "Please select your date of birth."
+            return
+        }
+
         isLoading = true
 
         let formatter = DateFormatter()
@@ -436,7 +445,13 @@ struct CardholderSignupView: View {
                 }
             } catch {
                 await MainActor.run {
-                    self.errorMessage = error.localizedDescription
+                    var message = error.localizedDescription
+                    // The backend matches the middle name exactly, so a blank middle name
+                    // doesn't match a record that has one. Say so (finding F-02).
+                    if trimmedMiddle.isEmpty, case APIError.badRequest = error {
+                        message += " If your ID shows a middle name, enter it as well."
+                    }
+                    self.errorMessage = message
                     self.isLoading = false
                 }
             }

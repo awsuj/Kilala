@@ -124,7 +124,7 @@ test.describe("LGU Add Business — web", () => {
     await dialog
       .getByLabel("Business permit number*")
       .fill(`QA-SA-${Date.now()}`);
-    await dialog.getByLabel("TIN number*").fill("000-1-2-3");
+    await dialog.getByLabel("TIN number*").fill("000-123-456-000");
     await dialog.getByRole("button", { name: "Add Business" }).click();
 
     await expect(

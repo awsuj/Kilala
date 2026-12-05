@@ -65,16 +65,16 @@ extension NetworkTests {
             #expect(api.authToken == Fixtures.jwt)
         }
 
-        @Test("AUTH-03 login throws and stores no token on a non-2xx response",
-              arguments: [400, 401, 403, 500])
-        func loginFailureThrows(status: Int) async {
+        @Test("AUTH-03 login throws the backend's reason and stores no token on a non-2xx response",
+              arguments: [(400, APIErrorKind.badRequest), (401, .unauthorized), (403, .forbidden), (500, .serverError)])
+        func loginFailureThrows(status: Int, kind: APIErrorKind) async {
             MockURLProtocol.respond(status: status, json: Fixtures.loginInvalid)
             defer { MockURLProtocol.uninstall() }
 
-            let error = await #expect(throws: URLError.self) {
+            // Since the F-03 fix each status has its own error, carrying the backend's message.
+            await expectAPIError(kind, message: "Invalid email or password") {
                 _ = try await api.login(email: "missing@example.test", password: "wrong")
             }
-            #expect(error?.code == .badServerResponse)
             assertAnsweredByStub()
             #expect(api.authToken == nil)
         }
@@ -253,7 +253,7 @@ func assertAnsweredByStub(sourceLocation: SourceLocation = #_sourceLocation) {
             "Request was not answered by MockURLProtocol", sourceLocation: sourceLocation)
 }
 
-enum APIErrorKind { case conflict, badRequest, serverError }
+enum APIErrorKind { case conflict, badRequest, serverError, unauthorized, forbidden }
 
 /// Asserts that `body` throws the given APIError case carrying `message`.
 @MainActor
@@ -270,7 +270,9 @@ func expectAPIError(
         switch (kind, error) {
         case (.conflict, .conflict(let actual)),
              (.badRequest, .badRequest(let actual)),
-             (.serverError, .serverError(let actual)):
+             (.serverError, .serverError(let actual)),
+             (.unauthorized, .unauthorized(let actual)),
+             (.forbidden, .forbidden(let actual)):
             #expect(actual == message, sourceLocation: sourceLocation)
         default:
             Issue.record("Expected APIError.\(kind) but got \(error)", sourceLocation: sourceLocation)

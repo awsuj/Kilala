@@ -1,8 +1,8 @@
 {
   "info": {
     "_postman_id": "2f193cb7-7a62-4995-88b9-cd9f8c8ac9c1",
-    "name": "Kilala API - Sprint 1 QA",
-    "description": "Sprint 1 scope: database connectivity smoke check, login/signup API contracts, JWT authentication, and authorization. CI/CD is not included because it is unchecked in the sprint checklist. Requests that create accounts or claim records require dedicated test data.",
+    "name": "Kilala API QA",
+    "description": "API integration tests for health checks, login/signup contracts, JWT authentication, and authorization. For the local QA database, restore Juan's seeded login with UPDATE users SET password_hash = '$2b$10$MockHashForTestingOnly123456789012' WHERE email = 'juan.pwd@email.com'; and reset Ana's claim record with DELETE FROM users WHERE id = (SELECT user_id FROM cardholder_profiles WHERE lgu_id_number = 'MKT-PWD-2026-TEST-001'); The valid-token authorization check uses a separate seeded cardholder login.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -115,16 +115,75 @@
                   "pm.test('Response contains the agreed login fields', function () {",
                   "  pm.expect(body.message).to.eql('Login successful');",
                   "  pm.expect(body.token).to.be.a('string').and.not.empty;",
+                  "  pm.expect(body.token.split('.')).to.have.lengthOf(3);",
                   "  pm.expect(body.user).to.be.an('object');",
                   "  pm.expect(body.user).to.have.property('id');",
-                  "  pm.expect(body.user.email).to.be.a('string');",
-                  "  pm.expect(['CARDHOLDER', 'BUSINESS', 'LGU_ADMIN']).to.include(body.user.role);",
+                  "  pm.expect(body.user.email).to.eql(pm.environment.get('loginEmail'));",
+                  "  pm.expect(body.user.role).to.eql('LGU_ADMIN');",
+                  "  pm.expect(body.user.id).to.eql(pm.environment.get('lguAdminUserId'));",
                   "});",
                   "if (body.token && body.user) {",
                   "  const role = body.user.role;",
                   "  if (role === 'CARDHOLDER') pm.environment.set('cardholderToken', body.token);",
                   "  if (role === 'BUSINESS') pm.environment.set('businessToken', body.token);",
                   "  if (role === 'LGU_ADMIN') pm.environment.set('lguToken', body.token);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login - Seeded Cardholder",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/auth/login",
+            "description": "Gets an independent CARDHOLDER token for the protected-route check. Uses the seeded Juan account.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{cardholderLoginEmail}}\",\n  \"password\": \"{{cardholderLoginPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.unset('cardholderLoginToken');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Seeded cardholder login returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.test('Login returns a CARDHOLDER user and JWT', function () {",
+                  "  pm.expect(body.message).to.eql('Login successful');",
+                  "  pm.expect(body.user.role).to.eql('CARDHOLDER');",
+                  "  pm.expect(body.user.email).to.eql(pm.variables.get('cardholderLoginEmail'));",
+                  "  pm.expect(body.token.split('.')).to.have.lengthOf(3);",
+                  "});",
+                  "if (body.token && body.user && body.user.role === 'CARDHOLDER') {",
+                  "  pm.environment.set('cardholderLoginToken', body.token);",
                   "}"
                 ]
               }
@@ -164,7 +223,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('Invalid credentials return HTTP 401', function () { pm.response.to.have.status(401); });",
-                  "pm.test('Error response contains error message', function () { pm.expect(pm.response.json().error).to.be.a('string'); });"
+                  "pm.test('Error response contains the invalid-credentials message', function () { pm.expect(pm.response.json().error).to.eql('Invalid email or password'); });"
                 ]
               }
             }
@@ -250,7 +309,7 @@
                   "const required = ['verifyPrivilegeType', 'verifyCardIdNumber', 'verifyFirstName', 'verifyLastName', 'verifyDateOfBirth'];",
                   "const missing = required.filter((key) => !pm.environment.get(key));",
                   "if (missing.length) {",
-                  "  console.log('Skipping request. Set these environment variables first: ' + missing.join(', '));",
+                  "  console.log('Skipping request. Set these collection or environment variables first: ' + missing.join(', '));",
                   "  pm.execution.skipRequest();",
                   "}"
                 ]
@@ -315,6 +374,45 @@
           ]
         },
         {
+          "name": "Claim Cardholder - Missing Fields",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/auth/claim-cardholder",
+            "description": "Checks required-field validation for cardholder claiming.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Missing claim fields return HTTP 400', function () { pm.response.to.have.status(400); });",
+                  "pm.test('Correct claim validation error is returned', function () { pm.expect(pm.response.json().error).to.eql('All fields are required to claim your ID'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "Claim Cardholder - Signup",
           "request": {
             "method": "POST",
@@ -346,12 +444,16 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.environment.unset('claimedCardholderToken');",
+                  "pm.environment.unset('claimedCardholderUserId');",
                   "const required = ['claimLguIdNumber', 'claimDateOfBirth', 'claimEmail', 'claimPassword'];",
-                  "const missing = required.filter((key) => !pm.environment.get(key));",
+                  "const missing = required.filter((key) => !pm.variables.get(key));",
                   "if (missing.length) {",
                   "  console.log('Skipping request. Set these environment variables first: ' + missing.join(', '));",
                   "  pm.execution.skipRequest();",
-                  "}"
+                  "}",
+                  "const runId = Date.now();",
+                  "pm.environment.set('claimEmail', 'ana.qa.' + runId + '@example.test');"
                 ]
               }
             },
@@ -365,9 +467,62 @@
                   "pm.test('Claim response contains a cardholder JWT and user', function () {",
                   "  pm.expect(body.message).to.eql('Cardholder account claimed successfully');",
                   "  pm.expect(body.token).to.be.a('string').and.not.empty;",
+                  "  pm.expect(body.token.split('.')).to.have.lengthOf(3);",
                   "  pm.expect(body.user.role).to.eql('CARDHOLDER');",
                   "});",
-                  "if (body.token) pm.environment.set('cardholderToken', body.token);"
+                  "if (body.token && body.user && body.user.id) {",
+                  "  pm.environment.set('claimedCardholderToken', body.token);",
+                  "  pm.environment.set('claimedCardholderUserId', body.user.id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Claim Cardholder - Verify Profile Link",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{claimedCardholderToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/cardholder/profile",
+            "description": "Uses the returned cardholder JWT to verify the claimed record is linked to the new account.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required = ['claimedCardholderToken', 'claimedCardholderUserId', 'claimLguIdNumber', 'claimEmail'];",
+                  "const missing = required.filter((key) => !pm.variables.get(key));",
+                  "if (missing.length) {",
+                  "  console.log('Skipping profile-link check because claim prerequisites are missing: ' + missing.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Linked cardholder profile returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.test('Claimed profile belongs to the returned account', function () {",
+                  "  pm.expect(body.lgu_id_number).to.eql(pm.variables.get('claimLguIdNumber'));",
+                  "  pm.expect(body.email).to.eql(pm.variables.get('claimEmail'));",
+                  "  pm.expect(body.user_id).to.eql(pm.variables.get('claimedCardholderUserId'));",
+                  "});"
                 ]
               }
             }
@@ -379,6 +534,57 @@
       "name": "04 - Business Signup",
       "description": "Business signup creates a user and business profile. Use a dedicated test email, unique permit number, and valid LGU id. This request writes to the database.",
       "item": [
+        {
+          "name": "Register Business - Missing Fields",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/auth/register-business",
+            "description": "Checks required-field validation for business registration.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.variables.get('cardholderLoginToken')) {",
+                  "  console.log('Skipping protected-route check because Login - Seeded Cardholder did not return a token.');",
+                  "  pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Missing business fields return HTTP 400', function () { pm.response.to.have.status(400); });",
+                  "pm.test('Correct business validation error is returned', function () { pm.expect(pm.response.json().error).to.eql('Missing required business registration fields'); });"
+                ]
+              }
+            }
+          ]
+        },
         {
           "name": "Register Business - Signup",
           "request": {
@@ -416,7 +622,11 @@
                   "if (missing.length) {",
                   "  console.log('Skipping request. Set these environment variables first: ' + missing.join(', '));",
                   "  pm.execution.skipRequest();",
-                  "}"
+                  "}",
+                  "const runId = Date.now();",
+                  "pm.environment.set('businessSignupEmail', 'qa.business.' + runId + '@example.test');",
+                  "pm.environment.set('businessPermitNo', 'MKT-QA-' + runId);",
+                  "pm.environment.set('tinNumber', 'QA-' + runId);"
                 ]
               }
             },
@@ -430,8 +640,11 @@
                   "pm.test('Business registration response contains token and business profile', function () {",
                   "  pm.expect(body.message).to.eql('Business registered successfully');",
                   "  pm.expect(body.token).to.be.a('string').and.not.empty;",
+                  "  pm.expect(body.token.split('.')).to.have.lengthOf(3);",
                   "  pm.expect(body.user.role).to.eql('BUSINESS');",
                   "  pm.expect(body.businessProfile).to.be.an('object');",
+                  "  pm.expect(body.businessProfile.business_name).to.eql(pm.environment.get('businessName'));",
+                  "  pm.expect(body.businessProfile.business_permit_no).to.eql(pm.environment.get('businessPermitNo'));",
                   "});",
                   "if (body.token) pm.environment.set('businessToken', body.token);"
                 ]
@@ -452,12 +665,12 @@
             "header": [
               {
                 "key": "Authorization",
-                "value": "Bearer {{cardholderToken}}",
+                "value": "Bearer {{cardholderLoginToken}}",
                 "type": "text"
               }
             ],
             "url": "{{baseUrl}}/api/cardholder/me",
-            "description": "Requires a valid CARDHOLDER token. Populate cardholderToken by running cardholder login or claim signup first."
+            "description": "Requires a valid CARDHOLDER token. Run Login - Seeded Cardholder first."
           },
           "response": [],
           "event": [
@@ -639,6 +852,31 @@
       "type": "string"
     },
     {
+      "key": "cardholderLoginEmail",
+      "value": "juan.pwd@email.com",
+      "type": "string"
+    },
+    {
+      "key": "cardholderLoginPassword",
+      "value": "MockHashForTestingOnly123456789012",
+      "type": "string"
+    },
+    {
+      "key": "cardholderLoginToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "claimedCardholderToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "claimedCardholderUserId",
+      "value": "",
+      "type": "string"
+    },
+    {
       "key": "businessToken",
       "value": "",
       "type": "string"
@@ -685,22 +923,22 @@
     },
     {
       "key": "claimLguIdNumber",
-      "value": "",
+      "value": "MKT-PWD-2026-TEST-001",
       "type": "string"
     },
     {
       "key": "claimDateOfBirth",
-      "value": "",
+      "value": "1999-03-17",
       "type": "string"
     },
     {
       "key": "claimEmail",
-      "value": "",
+      "value": "ana.qa@example.test",
       "type": "string"
     },
     {
       "key": "claimPassword",
-      "value": "",
+      "value": "KilalaTest123!",
       "type": "string"
     },
     {

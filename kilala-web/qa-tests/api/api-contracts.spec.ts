@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 
 const API_BASE_URL = process.env.API_BASE_URL || 'http://localhost:5001';
 
-test.describe('Sprint 1 - API smoke contracts', () => {
+test.describe('API smoke contracts', () => {
   test('health contract returns healthy status', async ({ request }) => {
     const response = await request.get(`${API_BASE_URL}/api/health`);
     expect(response.status()).toBe(200);
